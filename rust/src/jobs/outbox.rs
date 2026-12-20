@@ -349,6 +349,11 @@ impl FlushPortalOutboxJob {
             let (status, reason, interrupted) =
                 match submit_item(&item, &self.session_token, portal, config).await? {
                     Submission::Deferred => (PortalOutboxItem::STATUS_QUEUED, None, false),
+                    Submission::Expired => (
+                        PortalOutboxItem::STATUS_EXPIRED,
+                        Some("Tenggat waktu sudah lewat sebelum terkirim."),
+                        false,
+                    ),
                     Submission::Portal(Err(PortalError::SessionExpired)) => {
                         (PortalOutboxItem::STATUS_QUEUED, None, true)
                     }
@@ -399,6 +404,8 @@ impl FlushPortalOutboxJob {
             } else if settle(&item, PortalOutboxItem::STATUS_SENDING, status, reason).await? {
                 if status == PortalOutboxItem::STATUS_SENT {
                     sent_count += 1;
+                } else if status == PortalOutboxItem::STATUS_EXPIRED {
+                    expired_count += 1;
                 }
                 notifications.push(item_notification(&item, status, reason));
             }
@@ -439,6 +446,7 @@ impl FlushPortalOutboxJob {
 enum Submission {
     Portal(Result<UploadOutcome, PortalError>),
     Invalid(&'static str),
+    Expired,
     Deferred,
 }
 
@@ -450,6 +458,10 @@ async fn submit_item(
 ) -> laravel::Result<Submission> {
     let payload = &item.payload;
     let service = &portal.submission;
+    let deadline_passed = || {
+        item.deadline_at
+            .is_some_and(|deadline| deadline <= laravel::now().timestamp())
+    };
     let id = |key: &str| payload_id(&payload[key]);
     let mut fields: Fields = payload["form_values"]
         .as_object()
@@ -501,6 +513,9 @@ async fn submit_item(
             "kode".into(),
             payload["kode"].as_str().unwrap_or_default().into(),
         );
+        if deadline_passed() {
+            return Ok(Submission::Expired);
+        }
         let outcome = service
             .submit_attendance(token, target, fields)
             .await
@@ -582,6 +597,10 @@ async fn submit_item(
     else {
         return Ok(Submission::Deferred);
     };
+    if deadline_passed() {
+        locks.release(&lease).await?;
+        return Ok(Submission::Expired);
+    }
     let outcome = match target {
         UploadTarget::Assignment(target) => {
             service
@@ -781,17 +800,28 @@ mod tests {
     async fn background_outbox_submits_confirmed_and_matching_items_only(
         _app: Application,
     ) -> laravel::Result<()> {
-        check_background_outbox(false).await
+        check_background_outbox(false, None).await
     }
 
     #[laravel::test(app = app)]
     async fn background_outbox_resolves_offline_shortcuts_before_sending(
         _app: Application,
     ) -> laravel::Result<()> {
-        check_background_outbox(true).await
+        check_background_outbox(true, None).await
     }
 
-    async fn check_background_outbox(resolve_targets: bool) -> laravel::Result<()> {
+    #[laravel::test(app = app)]
+    async fn background_outbox_expires_an_upload_if_lookup_runs_past_its_deadline(
+        app: Application,
+    ) -> laravel::Result<()> {
+        app.freeze_second();
+        check_background_outbox(true, Some(app)).await
+    }
+
+    async fn check_background_outbox(
+        resolve_targets: bool,
+        expire_upload: Option<Application>,
+    ) -> laravel::Result<()> {
         let disk = storage::fake("local")?;
         let server = MockServer::start().await;
         let base = server.uri();
@@ -844,13 +874,14 @@ mod tests {
         Mock::given(method("GET"))
             .and(query_param("act", "send"))
             .respond_with(ResponseTemplate::new(200).set_body_string("<p>Tugas</p>"))
+            .expect(if expire_upload.is_some() { 0 } else { 1 })
             .mount(&server)
             .await;
         Mock::given(method("POST"))
             .and(query_param("act", "sent"))
             .and(body_string_contains("%PDF-fixture"))
             .respond_with(ResponseTemplate::new(200).set_body_string("Upload berhasil"))
-            .expect(1)
+            .expect(if expire_upload.is_some() { 0 } else { 1 })
             .mount(&server)
             .await;
         if resolve_targets {
@@ -889,15 +920,21 @@ mod tests {
                     <a href="?act=discuss&amp;id=13&amp;courses_id=7">Join Pertemuan 4</a></td></tr></table></div>"#,
                 )))
                 .mount(&server).await;
+            let clock = expire_upload.clone();
             Mock::given(method("GET"))
                 .and(query_param("act", "discuss"))
                 .and(query_param("id", "17"))
-                .respond_with(ResponseTemplate::new(200).set_body_string(
+                .respond_with(move |_: &wiremock::Request| {
+                    if let Some(app) = &clock {
+                        app.travel(2.seconds());
+                    }
+                    ResponseTemplate::new(200).set_body_string(
                     r#"<div class="card"><div class="header"><h5 class="title"><a href="?act=download&amp;id=19&amp;dosen_id=8&amp;course_id=7">Pertemuan 4</a></h5></div>
                     <div class="content"><table><tr><td>Upload Tugas</td><td>:</td><td>
                     <a href="?act=send&amp;courses_id=7&amp;id=13&amp;pertemuan=4">Upload</a>
                     </td></tr></table></div></div>"#,
-                ))
+                    )
+                })
                 .expect(1).mount(&server).await;
         }
 
@@ -953,6 +990,9 @@ mod tests {
             status: PortalOutboxItem::STATUS_QUEUED,
             confirmed_at: Some(now),
             file_path: Some(file_path.to_owned()),
+            deadline_at: expire_upload
+                .as_ref()
+                .map(|_| now + SignedDuration::from_secs(1)),
         })
         .await?;
 
@@ -977,7 +1017,7 @@ mod tests {
             .send(&config, client)
             .await?;
 
-        for id in [ids[0], ids[1], upload.id] {
+        for id in [ids[0], ids[1]] {
             let sent = PortalOutboxItem::find(id).await?.unwrap();
             assert_eq!(sent.status, PortalOutboxItem::STATUS_SENT);
             assert_eq!(sent.attempts, 1);
@@ -985,6 +1025,17 @@ mod tests {
             assert!(sent.sent_at.is_some());
             assert!(sent.file_path.is_none());
         }
+        let upload = PortalOutboxItem::find(upload.id).await?.unwrap();
+        assert_eq!(upload.attempts, 1);
+        if expire_upload.is_some() {
+            assert_eq!(upload.status, PortalOutboxItem::STATUS_EXPIRED);
+            assert!(upload.sent_at.is_none());
+        } else {
+            assert_eq!(upload.status, PortalOutboxItem::STATUS_SENT);
+            assert!(upload.sent_at.is_some());
+        }
+        assert!(upload.confirmed_at.is_some());
+        assert!(upload.file_path.is_none());
         let refused = PortalOutboxItem::find(ids[2]).await?.unwrap();
         assert_eq!(refused.status, PortalOutboxItem::STATUS_FAILED);
         assert_eq!(refused.attempts, 0);
