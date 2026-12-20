@@ -200,7 +200,9 @@ impl PortalSessionManager {
         }
         let key = format!(
             "{}{token}",
-            php.session_prefix.as_deref().unwrap_or("cic_session_")
+            php.session_prefix
+                .as_deref()
+                .unwrap_or(&self.client.config.session_prefix)
         );
         let stored = php_cache::read(&self.client.config, &key).await?;
         Ok(stored

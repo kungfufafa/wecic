@@ -82,6 +82,54 @@ async fn shared_archive_reads_and_erases_blobs_from_the_legacy_volume(
         .await
 }
 
+#[laravel::test(app = app)]
+async fn publishing_an_archive_copies_a_matching_legacy_blob_to_php(
+    _app: Application,
+) -> laravel::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir()?;
+    let shared = crate::testing::configure()
+        .with_envs([
+            ("PORTAL_SHARED_PRIVATE_ROOT", root.path().to_str().unwrap()),
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+        ])
+        .refresh_database()
+        .create();
+    shared
+        .scope(async || {
+            let legacy = laravel::storage::fake("local")?;
+            let bytes = b"%PDF-existing";
+            let path = blob_path(&hex::encode(Sha256::digest(bytes))).unwrap();
+            legacy.put(&path, bytes.as_slice()).await?;
+            let portal = laravel::config();
+            let store =
+                ArchivedFileStore::new(portal.section::<PortalConfig>().archive.files.clone());
+            store
+                .store(
+                    "student_new",
+                    &ArchivedFileCandidate {
+                        source_url: "https://portal.invalid/new.pdf".into(),
+                        kind: "modul",
+                        title: None,
+                        course_key: None,
+                        meeting_id: None,
+                        meeting_number: None,
+                    },
+                    None,
+                    "new.pdf".into(),
+                    "application/pdf".into(),
+                    bytes.to_vec(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(root.path().join(path))?, bytes);
+            Ok(())
+        })
+        .await
+}
+
 fn app() -> Application {
     crate::testing::configure()
         .with_envs([

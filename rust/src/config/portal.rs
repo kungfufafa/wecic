@@ -1675,7 +1675,9 @@ fn build_endpoints(urls: &PortalUrls) -> BTreeMap<String, PortalEndpointConfig> 
 
 impl PortalPhpCacheConfig {
     fn from_env(env: &Env) -> Option<Self> {
-        let store: String = env.get("PORTAL_PHP_CACHE_STORE")?;
+        let store: String = env
+            .get("PORTAL_PHP_CACHE_STORE")
+            .unwrap_or_else(|| "database".into());
         let app_name = env
             .get::<String>("PORTAL_PHP_APP_NAME")
             .unwrap_or_else(|| "laravel".into());

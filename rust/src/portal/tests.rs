@@ -132,7 +132,7 @@ async fn reads_php_cache_and_uses_profile_and_both_class_lists_for_recording(_ap
     let client = test_client_with_env(
         &server,
         [
-            ("PORTAL_PHP_CACHE_STORE", "database"),
+            ("CAMPUS_SESSION_PREFIX", "shared_campus_"),
             ("PORTAL_PHP_CACHE_PREFIX", "php-test-"),
         ],
     );
@@ -164,7 +164,7 @@ async fn reads_php_cache_and_uses_profile_and_both_class_lists_for_recording(_ap
             expires.to_string().len(),
         )
     };
-    let session_key = format!("cic_session_{token}");
+    let session_key = format!("shared_campus_{token}");
     insert(
         session_key.clone(),
         stored_session(&token),
@@ -172,7 +172,7 @@ async fn reads_php_cache_and_uses_profile_and_both_class_lists_for_recording(_ap
     )
     .await;
     insert(
-        format!("cic_session_{expired_token}"),
+        format!("shared_campus_{expired_token}"),
         stored_session(&expired_token),
         now.as_second() - 1,
     )

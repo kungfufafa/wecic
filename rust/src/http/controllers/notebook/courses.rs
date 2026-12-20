@@ -20,8 +20,8 @@ use crate::models::{
 use crate::notebook::documents::SourcePage;
 use crate::portal::{PortalClient, PortalConnection, PortalError, PortalSessionManager};
 use crate::snapshots::{
-    DatasetAccess, DatasetBuilder, DatasetKey, DatasetRepository, PortalDatasetBuilder, Snapshot,
-    SnapshotError, SnapshotSource, blob_path,
+    ArchivedFileStore, DatasetAccess, DatasetBuilder, DatasetKey, DatasetRepository,
+    PortalDatasetBuilder, Snapshot, SnapshotError, SnapshotSource, blob_path,
 };
 
 use super::{
@@ -773,6 +773,7 @@ async fn archive_files(
         return Ok(());
     }
     let disk = laravel::storage::disk(&config.archive.files.disk)?;
+    let publishing_disk = ArchivedFileStore::new(config.archive.files.clone()).publishing_disk()?;
     let mut seen = HashSet::new();
     for file in files {
         if !seen.insert(file.url.clone()) {
@@ -806,7 +807,7 @@ async fn archive_files(
             let now = laravel::now().timestamp();
             cache::lock(&format!("portal_archive_blob_{hash}"),60.seconds())?.block(5.seconds()).get(|| async {
                 let path = blob_path(&hash)?;
-                if !disk.exists(&path).await? { disk.put(&path,bytes).await?; }
+                if !publishing_disk.exists(&path).await? { publishing_disk.put(&path,bytes).await?; }
                 db::table("portal_archived_files").upsert(values! {
                     "owner_hash":notebook.owner_hash.as_str(),"source_url":file.url.as_str(),
                     "course_key":notebook.course_key.clone(),"course_name":notebook.course_name.clone(),"meeting_id":file.meeting_id,

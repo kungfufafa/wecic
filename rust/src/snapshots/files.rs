@@ -32,6 +32,15 @@ impl ArchivedFileStore {
         Self { config }
     }
 
+    pub(crate) fn publishing_disk(&self) -> laravel::Result<storage::Disk> {
+        let disk = if self.config.disk == crate::app::SHARED_PRIVATE_DISK {
+            crate::app::PHP_PRIVATE_DISK
+        } else {
+            &self.config.disk
+        };
+        storage::disk(disk)
+    }
+
     pub fn candidates(
         guard: &PortalUrlGuard,
         meeting: &Value,
@@ -159,7 +168,7 @@ impl ArchivedFileStore {
             .await
     }
 
-    async fn store(
+    pub(super) async fn store(
         &self,
         owner: &str,
         candidate: &ArchivedFileCandidate,
@@ -178,7 +187,7 @@ impl ArchivedFileStore {
             return Err(SnapshotError::Busy);
         }
         let result: Result<PortalArchivedFile> = async {
-            let disk = storage::disk(&self.config.disk)?;
+            let disk = self.publishing_disk()?;
             let path = blob_path(&hash)?;
             if !disk.exists(&path).await? {
                 disk.put(&path, bytes).await?;
