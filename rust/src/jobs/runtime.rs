@@ -234,6 +234,7 @@ pub async fn latest_trusted_archive_snapshot(
         .filter(PortalArchiveVersion::for_owner(owner_hash))
         .filter(PortalArchiveVersion::dataset.eq(dataset))
         .filter(PortalArchiveVersion::trusted())
+        .order_by(PortalArchiveVersion::last_seen_at.desc())
         .order_by(PortalArchiveVersion::id.desc())
         .first()
         .await?;
