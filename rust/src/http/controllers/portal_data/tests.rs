@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    models::{PortalArchiveVersion, PortalOfflineAccount},
+    models::{ExamSubmissionRecord, PortalArchiveVersion, PortalOfflineAccount},
     snapshots::{OfflineLogin, Snapshot, SnapshotSource},
 };
 
@@ -741,6 +741,88 @@ fn demo_app() -> Application {
     crate::testing::configure()
         .with_envs([("APP_ENV", "local"), ("PORTAL_DEMO", "true")])
         .create()
+}
+
+#[laravel::test(app = app)]
+async fn exam_detail_returns_only_the_students_matching_stored_submissions(app: Application) {
+    let portal = PortalData::new(app.config());
+    let (token, campus) = portal
+        .sessions
+        .create_sandbox_session(crate::demo::Mode::Demo, "exam-detail".into())
+        .await
+        .unwrap();
+    let now = "2026-12-20T07:00:00Z"
+        .parse::<laravel::time::Timestamp>()
+        .unwrap();
+    for (username, exam_id, submission_id, kind, file_name) in [
+        (
+            campus.username.as_str(),
+            99001,
+            Some(20),
+            Some("UAS / Reguler"),
+            "answer.pdf",
+        ),
+        (
+            campus.username.as_str(),
+            99001,
+            None,
+            None,
+            "another-answer.pdf",
+        ),
+        (
+            campus.username.as_str(),
+            99001,
+            Some(30),
+            None,
+            "99001-UTS-answer.pdf",
+        ),
+        (
+            campus.username.as_str(),
+            99002,
+            Some(40),
+            Some("UAS / Reguler"),
+            "different-exam.pdf",
+        ),
+        (
+            "another-student",
+            99001,
+            Some(50),
+            Some("UAS / Reguler"),
+            "different-student.pdf",
+        ),
+    ] {
+        create!(ExamSubmissionRecord {
+            username: username,
+            exam_id: exam_id,
+            submission_id: submission_id,
+            exam_type: kind.map(str::to_owned),
+            file_name: file_name,
+            last_seen_at: now,
+            source: "upload_refresh",
+        })
+        .await
+        .unwrap();
+    }
+    let response = app
+        .get("/api/v1/exam/99001")
+        .with_session(json!({"campus_session_token":token}))
+        .await;
+    response.assert_ok()
+        .assert_json_path("data.exam_detail.exam_type", "UAS")
+        .assert_json_path("data.exam_detail.status", "not_uploaded")
+        .assert_json_path("data.exam_detail.submissions", json!([]))
+        .assert_json_path("data.exam_detail.latest_submission", json!({
+            "exam_id":99001,"submission_id":20,"exam_type":"UAS / Reguler","file_name":"answer.pdf",
+            "file_url":null,"delete_url":null,"uploaded_at_label":null,"description":null,
+            "last_seen_at":"2026-12-20T07:00:00.000000Z","source":"upload_refresh","is_stored":true,
+        }));
+    let body = response.json();
+    let stored = body["data"]["exam_detail"]["stored_submissions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0]["file_name"], "another-answer.pdf");
+    assert_eq!(stored[1], body["data"]["exam_detail"]["latest_submission"]);
 }
 
 #[laravel::test(app = demo_app)]

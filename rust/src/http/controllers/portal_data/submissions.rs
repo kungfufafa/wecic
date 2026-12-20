@@ -1,5 +1,6 @@
-use laravel::http::UploadedFile;
+use laravel::{db, db::values, http::UploadedFile};
 use scraper::{Html, Selector};
+use sha2::{Digest, Sha256};
 
 use super::queue::{deadline, enqueue, outbox, run_submission, storage};
 use super::*;
@@ -12,6 +13,7 @@ use crate::{
         SipandaiAssignmentDeleteRequest, SipandaiAssignmentUploadRequest,
         SipandaiExamDetailRequest, SipandaiExamUploadRequest,
     },
+    models::ExamSubmissionRecord,
 };
 
 const TARGET_MISSING: &str = "Target upload tugas belum bisa ditentukan untuk meeting ini.";
@@ -395,7 +397,7 @@ pub(crate) async fn exam_detail(request: Request) -> Response {
             .portal
             .client
             .endpoint_with_params("exam_submit", &[])?;
-        let detail = parse_exam_detail(
+        let (mut detail, current_records) = parse_exam_detail(
             &html,
             form.id,
             &url,
@@ -403,6 +405,8 @@ pub(crate) async fn exam_detail(request: Request) -> Response {
             exam.as_ref(),
             context.portal.client.guard(),
         );
+        let stored_records = stored_exam_records(&context, form.id, &current_records).await?;
+        merge_exam_records(&mut detail, stored_records);
         Ok(action_response(
             true,
             "Exam detail retrieved successfully.",
@@ -421,7 +425,7 @@ fn parse_exam_detail(
     submit: &str,
     exam: Option<&Value>,
     guard: &crate::portal::PortalUrlGuard,
-) -> Value {
+) -> (Value, Vec<Value>) {
     let doc = Html::parse_document(html);
     let select = |selector| Selector::parse(selector).unwrap();
     let text = |selector| {
@@ -435,11 +439,18 @@ fn parse_exam_detail(
     let file_field = file.and_then(|node| node.attr("name")).unwrap_or("file");
     let mut fields = Fields::new();
     let mut editable = Vec::new();
+    let mut input_exam_type = None;
     let scope = file
         .and_then(|node| {
             node.ancestors()
                 .filter_map(scraper::ElementRef::wrap)
                 .find(|ancestor| ancestor.value().name() == "form")
+        })
+        .or_else(|| {
+            doc.select(&select(
+                "form[action*='sentujian'], form[action*='sendujian']",
+            ))
+            .next()
         })
         .or_else(|| doc.select(&select("form")).next());
     if let Some(scope) = scope {
@@ -447,13 +458,27 @@ fn parse_exam_detail(
             "input[name]:not([type=file]), select[name], textarea[name]",
         )) {
             let name = node.attr("name").unwrap();
+            if matches!(node.attr("type"), Some("radio" | "checkbox"))
+                && node.attr("checked").is_none()
+            {
+                continue;
+            }
             let value = node
                 .select(&select("option[selected]"))
                 .next()
-                .and_then(|option| option.attr("value"))
-                .or_else(|| node.attr("value"))
-                .unwrap_or_default();
-            fields.insert(name.to_owned(), value.to_owned());
+                .or_else(|| node.select(&select("option")).next())
+                .map(|option| {
+                    option
+                        .attr("value")
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| option.text().collect::<String>().trim().to_owned())
+                })
+                .unwrap_or_else(|| node.attr("value").unwrap_or_default().to_owned());
+            if name == "data[tipe]" && node.value().name() == "input" {
+                let kind = exam_kind(&value);
+                input_exam_type = Some(input_exam_type.flatten().or(kind));
+            }
+            fields.insert(name.to_owned(), value);
             if node.attr("type") != Some("hidden") && !matches!(name, "data[id]" | "id" | "cmd") {
                 editable.push(name.to_owned());
             }
@@ -480,7 +505,32 @@ fn parse_exam_detail(
         .map(|alert| alert.text().collect::<Vec<_>>().join(" ").trim().to_owned())
         .filter(|alert| !alert.is_empty())
         .collect();
-    let exam_type = fields.get("data[tipe]").and_then(|value| exam_kind(value));
+    let exam_type = input_exam_type.unwrap_or_else(|| {
+        fields
+            .get("data[tipe]")
+            .and_then(|value| exam_kind(value))
+            .or_else(|| {
+                let form = scope?;
+                if form.child_elements().next().is_some() {
+                    return None;
+                }
+                let table = form
+                    .ancestors()
+                    .filter_map(scraper::ElementRef::wrap)
+                    .find(|node| node.value().name() == "table")?;
+                table
+                    .select(&select("input[type=hidden][name='data[tipe]']"))
+                    .filter(|field| {
+                        field
+                            .ancestors()
+                            .filter_map(scraper::ElementRef::wrap)
+                            .find(|node| node.value().name() == "table")
+                            == Some(table)
+                    })
+                    .filter_map(|field| field.attr("value"))
+                    .find_map(exam_kind)
+            })
+    });
     let mut seen = std::collections::HashSet::new();
     let requirements: Vec<_> = doc
         .select(&select(
@@ -588,19 +638,11 @@ fn parse_exam_detail(
         if file.is_none() && delete.is_none() {
             return None;
         }
-        let record_kind = cells
-            .get(2)
-            .and_then(|label| exam_kind(label))
-            .or_else(|| file.as_ref().and_then(|link| exam_kind(link.path())));
-        if matches!((exam_type, record_kind), (Some(expected), Some(actual)) if expected != actual)
-        {
-            return None;
-        }
         let submission_id = delete.as_ref().and_then(|link| {
             link.query_pairs()
                 .find(|(key, _)| key == "id")?
                 .1
-                .parse::<u64>()
+                .parse::<i64>()
                 .ok()
         });
         Some(json!({"exam_id":id,"submission_id":submission_id,
@@ -617,29 +659,163 @@ fn parse_exam_detail(
     {
         submissions.push(record);
     }
-    let latest = submissions.first();
-    let status = if latest.is_some() {
-        "uploaded"
-    } else {
+    let mut seen = std::collections::HashSet::new();
+    submissions.retain(|record| seen.insert(exam_record_identity(record)));
+    let current: Vec<_> = submissions
+        .iter()
+        .filter(|record| matches_exam_kind(record, exam_type))
+        .collect();
+    let status = if current.is_empty() {
         "not_uploaded"
+    } else {
+        "uploaded"
     };
     let course = exam.map(|exam| {
         json!({"code":exam["course_code"],"name":exam["course_name"],
         "schedule":exam["schedule"].as_str().filter(|schedule| !schedule.is_empty()),
         "lecturer":exam["lecturer"],"status":exam["status"]})
     });
-    json!({"exam_id":id,"exam_type":exam_type,"request_url":url.as_str(),"metadata_url":url.as_str(),"submit_url":submit,
+    let detail = json!({"exam_id":id,"exam_type":exam_type,"request_url":url.as_str(),"metadata_url":url.as_str(),"submit_url":submit,
         "title":text("title, h1, h2, .card-title, .title"),
         "description":text(".card-body p, form p, .text-muted, .help-block"),"status":status,
-        "alerts":alerts,"requirements":requirements,"related_links":related_links,"submissions":submissions,"stored_submissions":[],
-        "latest_submission":latest,"course":course,"form":{"action_url":submit,"get_url":url.as_str(),"post_url":submit,
+        "alerts":alerts,"requirements":requirements,"related_links":related_links,"submissions":current,
+        "course":course,"form":{"action_url":submit,"get_url":url.as_str(),"post_url":submit,
         "method":"POST","enctype":"multipart/form-data","file_field":file_field,"available":true,
-        "portal_form_open":open,"available_via_direct_submit":!open,"fields":fields,"editable_fields":editable}})
+        "portal_form_open":open,"available_via_direct_submit":!open,"fields":fields,"editable_fields":editable}});
+    (detail, submissions)
+}
+
+fn exam_record_identity(record: &Value) -> String {
+    if let Some(id) = record["submission_id"].as_i64() {
+        format!("submission:{id}")
+    } else if let Some(url) = record["delete_url"].as_str() {
+        format!("delete:{}", url.to_ascii_lowercase())
+    } else {
+        format!(
+            "file:{}",
+            record["file_url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        )
+    }
+}
+
+async fn stored_exam_records(
+    context: &Context,
+    exam_id: i64,
+    current_records: &[Value],
+) -> laravel::Result<Vec<Value>> {
+    use ExamSubmissionRecord as Record;
+
+    let Ok(Some(session)) = context.portal.sessions.get_session(&context.token).await else {
+        return Ok(vec![]);
+    };
+    let username = session.username;
+    if username.is_empty() {
+        return Ok(vec![]);
+    }
+    let Ok(connection) = db::default_connection() else {
+        return Ok(vec![]);
+    };
+    if !connection
+        .schema()
+        .has_table("exam_submission_records")
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(vec![]);
+    }
+    for record in current_records {
+        let identity = exam_record_identity(record);
+        let record_key = hex::encode(Sha256::digest(format!("{username}|{exam_id}|{identity}")));
+        let now = laravel::now().timestamp();
+        connection
+            .table("exam_submission_records")
+            .upsert(
+                [values! {
+                    record_key: record_key,
+                    username: username.clone(),
+                    exam_id: exam_id,
+                    submission_id: record["submission_id"].as_i64(),
+                    file_url: record["file_url"].as_str().map(str::to_owned),
+                    file_name: record["file_name"].as_str().map(str::to_owned),
+                    delete_url: record["delete_url"].as_str().map(str::to_owned),
+                    uploaded_at_label: record["uploaded_at_label"].as_str().map(str::to_owned),
+                    exam_type: record["exam_type"].as_str().map(str::to_owned),
+                    description: record["description"].as_str().map(str::to_owned),
+                    source: "detail",
+                    metadata: json!([]),
+                    last_seen_at: now,
+                    created_at: now,
+                    updated_at: now,
+                }],
+                ["record_key"],
+                [
+                    "username",
+                    "exam_id",
+                    "submission_id",
+                    "file_url",
+                    "file_name",
+                    "delete_url",
+                    "uploaded_at_label",
+                    "exam_type",
+                    "description",
+                    "source",
+                    "metadata",
+                    "last_seen_at",
+                    "updated_at",
+                ],
+            )
+            .await?;
+    }
+    Ok(Record::query()
+        .filter(Record::exam_id.eq(exam_id))
+        .filter(Record::username.eq(username))
+        .latest(Record::last_seen_at).latest(Record::id)
+        .limit(10).get().await?
+        .into_iter().map(|record| json!({
+            "exam_id":record.exam_id,"submission_id":record.submission_id,
+            "file_url":record.file_url,"file_name":record.file_name,"delete_url":record.delete_url,
+            "uploaded_at_label":record.uploaded_at_label,"exam_type":record.exam_type,"description":record.description,
+            "source":record.source,"last_seen_at":record.last_seen_at.map(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
+            "is_stored":true,
+        })).collect())
+}
+
+fn merge_exam_records(detail: &mut Value, mut stored: Vec<Value>) {
+    let current = rows(&detail["submissions"]);
+    let kind = detail["exam_type"].as_str();
+    stored.retain(|record| matches_exam_kind(record, kind));
+    let latest = current
+        .iter()
+        .chain(&stored)
+        .find(|record| !record["submission_id"].is_null())
+        .or_else(|| current.first())
+        .or_else(|| stored.first())
+        .cloned();
+    detail["stored_submissions"] = json!(stored);
+    detail["latest_submission"] = json!(latest);
+}
+
+fn matches_exam_kind(record: &Value, expected: Option<&str>) -> bool {
+    static KIND_IN_FILENAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)-(UTS|UAS|SP)-").unwrap());
+    let actual = record["exam_type"]
+        .as_str()
+        .and_then(exam_kind)
+        .or_else(|| {
+            let file = record["file_name"]
+                .as_str()
+                .or_else(|| record["file_url"].as_str())?;
+            exam_kind(KIND_IN_FILENAME.captures(file)?.get(1)?.as_str())
+        });
+    expected.is_none() || actual.is_none() || expected == actual
 }
 
 fn exam_kind(value: &str) -> Option<&'static str> {
     value
-        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
         .find_map(|word| {
             ["UTS", "UAS", "SP"]
                 .into_iter()
