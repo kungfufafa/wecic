@@ -1,12 +1,13 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::config::Section;
 use laravel::console::{Console, clap, command};
+use serde_json::{Value, json};
 
 use crate::config::portal::PortalConfig;
 use crate::models::{PortalArchiveVersion, PortalNotification};
 use crate::notifications::{
-    Baseline, NotificationHistory, NotificationPayload, Urgency, snapshot_changes,
+    Baseline, NotificationHistory, NotificationPayload, Urgency, persistence, snapshot_changes,
 };
 
 /// Re-keys stored announcement notifications from legacy wording-based IDs to
@@ -81,6 +82,7 @@ async fn rekey_owner(config: &PortalConfig, owner_hash: &str) -> laravel::Result
         .filter(PortalArchiveVersion::for_owner(owner_hash))
         .filter(PortalArchiveVersion::dataset.eq("announcements"))
         .filter(PortalArchiveVersion::trusted())
+        .order_by(PortalArchiveVersion::last_seen_at.desc())
         .order_by(PortalArchiveVersion::id.desc())
         .first()
         .await?;
@@ -99,6 +101,17 @@ async fn rekey_owner(config: &PortalConfig, owner_hash: &str) -> laravel::Result
     if notifications.is_empty() {
         return Ok(0);
     }
+
+    let mut baseline_map: BTreeMap<String, BTreeMap<String, (Value, String)>> = BTreeMap::new();
+    for row in &notifications {
+        if let Some(record_key) = row.record_key.as_deref().filter(|k| !k.is_empty()) {
+            baseline_map
+                .entry(row.r#type.clone())
+                .or_default()
+                .insert(record_key.to_owned(), (Value::Bool(true), String::new()));
+        }
+    }
+    let baseline: Baseline = serde_json::from_value(json!(baseline_map)).unwrap_or_default();
 
     let payloads: Vec<NotificationPayload> = notifications
         .iter()
@@ -128,36 +141,11 @@ async fn rekey_owner(config: &PortalConfig, owner_hash: &str) -> laravel::Result
         })
         .collect();
 
-    let changes = snapshot_changes(
-        config,
-        "announcements",
-        &data,
-        &Baseline::default(),
-        &history,
-        now,
-    );
-
-    let mut updated = 0usize;
-    for rekey in changes.rekeys {
-        for mut row in PortalNotification::query()
-            .filter(PortalNotification::for_owner(owner_hash))
-            .filter(PortalNotification::dataset.eq(&rekey.dataset))
-            .filter(PortalNotification::r#type.eq(&rekey.kind))
-            .filter(PortalNotification::record_key.eq(&rekey.old_key))
-            .get()
-            .await?
-        {
-            if let Some(url) = &rekey.url {
-                row.update()
-                    .record_key(rekey.new_key.as_str())
-                    .url(url.as_str())
-                    .await?;
-            } else {
-                row.update().record_key(rekey.new_key.as_str()).await?;
-            }
-            updated += 1;
-        }
+    let changes = snapshot_changes(config, "announcements", &data, &baseline, &history, now);
+    if changes.rekeys.is_empty() {
+        return Ok(0);
     }
 
-    Ok(updated)
+    let updated = persistence::feed::apply_rekeys(owner_hash, &changes.rekeys).await?;
+    Ok(usize::try_from(updated).unwrap_or(usize::MAX))
 }
