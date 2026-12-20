@@ -14,6 +14,7 @@ mod tests;
 
 pub use archive::{ArchiveRead, DataArchive};
 pub use background::{BackgroundSync, BackgroundSyncOutcome};
+pub(crate) use builder::AssignmentTargetLookup;
 pub use builder::{DatasetBuilder, PortalDatasetBuilder, is_crawl};
 pub use diff::{ArchiveChange, ArchiveDiff, compare};
 pub use files::{ArchivedFileCandidate, ArchivedFileStore};

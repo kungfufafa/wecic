@@ -41,6 +41,12 @@ pub struct PortalDatasetBuilder {
     sessions: PortalSessionManager,
 }
 
+pub(crate) enum AssignmentTargetLookup {
+    Resolved(crate::actions::AssignmentTarget),
+    Unresolved,
+    WrongCourse,
+}
+
 impl PortalDatasetBuilder {
     pub fn new(config: PortalConfig, client: PortalClient, sessions: PortalSessionManager) -> Self {
         Self {
@@ -56,7 +62,7 @@ impl PortalDatasetBuilder {
         owner: &str,
         course_id: u64,
         meeting_id: u64,
-    ) -> Result<Option<crate::actions::AssignmentTarget>> {
+    ) -> Result<AssignmentTargetLookup> {
         let key = DatasetKey::new(
             "meeting_detail",
             serde_json::Map::from_iter([
@@ -84,17 +90,21 @@ impl PortalDatasetBuilder {
                 (Some(course), Some(discussion), Some(number)) if course == course_id => {
                     (discussion, number)
                 }
-                (Some(course), _, _) if course != course_id => return Ok(None),
+                (Some(course), _, _) if course != course_id => {
+                    return Ok(AssignmentTargetLookup::WrongCourse);
+                }
                 _ => match meeting_number {
                     Some(number) => (meeting_id, number),
-                    None => return Ok(None),
+                    None => return Ok(AssignmentTargetLookup::Unresolved),
                 },
             };
-        Ok(Some(crate::actions::AssignmentTarget {
-            course_id,
-            discussion_id,
-            meeting_number,
-        }))
+        Ok(AssignmentTargetLookup::Resolved(
+            crate::actions::AssignmentTarget {
+                course_id,
+                discussion_id,
+                meeting_number,
+            },
+        ))
     }
 
     pub(crate) async fn resolve_attendance_target(

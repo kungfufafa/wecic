@@ -19,7 +19,9 @@ use crate::jobs::runtime::{record_broadcast, store_and_dispatch_notifications};
 use crate::models::{PortalOfflineAccount, PortalOutboxItem};
 use crate::notifications::{NotificationPayload, Urgency};
 use crate::portal::{PortalClient, PortalError, PortalSessionManager};
-use crate::snapshots::{OfflineAccess, PortalDatasetBuilder, SnapshotError};
+use crate::snapshots::{
+    AssignmentTargetLookup, OfflineAccess, PortalDatasetBuilder, SnapshotError,
+};
 
 struct OutboxPortal {
     submission: SipandaiSubmissionService,
@@ -544,27 +546,20 @@ async fn submit_item(
                         meeting_number,
                     }
                 } else if let Some(meeting_id) = id("meeting_id") {
-                    match portal
+                    let lookup = portal
                         .datasets
                         .resolve_assignment_target(token, &item.owner_hash, course_id, meeting_id)
-                        .await
-                    {
-                        Ok(Some(target)) => target,
-                        Ok(None) => return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE)),
-                        Err(error) => {
-                            let result = target_lookup_error(error);
-                            return Ok(
-                                if matches!(result, Submission::Deferred)
-                                    && item.deadline_at.is_none()
-                                    && item.attempts
-                                        >= i64::from(FlushPortalOutboxJob::MAX_ATTEMPTS) - 1
-                                {
-                                    Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE)
-                                } else {
-                                    result
-                                },
-                            );
+                        .await;
+                    if deadline_passed() {
+                        return Ok(Submission::Expired);
+                    }
+                    match lookup {
+                        Ok(AssignmentTargetLookup::Resolved(target)) => target,
+                        Ok(AssignmentTargetLookup::WrongCourse) => {
+                            return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE));
                         }
+                        Ok(AssignmentTargetLookup::Unresolved) => return Ok(Submission::Deferred),
+                        Err(error) => return Ok(target_lookup_error(error)),
                     }
                 } else {
                     return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE));
@@ -1023,39 +1018,70 @@ mod tests {
         } else {
             None
         };
-        let no_target =
-            if resolve_targets {
-                Mock::given(method("GET"))
+        let no_target = if resolve_targets {
+            Mock::given(method("GET"))
+                .and(query_param("act", "discuss"))
+                .and(query_param("id", "20"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(" "))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(query_param("act", "discuss"))
+                .and(query_param("id", "21"))
+                .respond_with(ResponseTemplate::new(503))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
                     .and(query_param("act", "discuss"))
-                    .and(query_param("id", "20"))
+                    .and(query_param("id", "22"))
                     .respond_with(ResponseTemplate::new(200).set_body_string(
-                        r#"<div class="header"><h5 class="title">Diskusi</h5></div>"#,
+                        r#"<div class="card"><div class="content"><table><tr><td>Upload Tugas</td><td>:</td><td>
+                        <a href="?act=send&amp;courses_id=99&amp;id=22&amp;pertemuan=4">Upload</a>
+                        </td></tr></table></div></div>"#,
                     ))
                     .expect(1)
                     .mount(&server)
                     .await;
-                let mut items = Vec::new();
-                for (meeting_id, attempts, path) in [
-                    (20, 0, "portal-outbox/no-target.pdf"),
-                    (21, 4, "portal-outbox/final-lookup.pdf"),
-                ] {
-                    disk.put(path, b"%PDF-unsent".as_slice()).await?;
-                    let item = create!(PortalOutboxItem {
-                        owner_hash: &owner,
-                        action: PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD,
-                        payload: json!({"courses_id": 7, "meeting_id": meeting_id}),
-                        status: PortalOutboxItem::STATUS_QUEUED,
-                        confirmed_at: Some(now),
-                        file_path: Some(path.to_owned()),
-                        attempts: attempts,
-                    })
-                    .await?;
-                    items.push((item.id, path, attempts + 1));
-                }
-                items
-            } else {
-                Vec::new()
-            };
+            let mut items = Vec::new();
+            for (meeting_id, attempts, path, status) in [
+                (
+                    20,
+                    0,
+                    "portal-outbox/no-target.pdf",
+                    PortalOutboxItem::STATUS_QUEUED,
+                ),
+                (
+                    21,
+                    4,
+                    "portal-outbox/final-lookup.pdf",
+                    PortalOutboxItem::STATUS_QUEUED,
+                ),
+                (
+                    22,
+                    0,
+                    "portal-outbox/wrong-course.pdf",
+                    PortalOutboxItem::STATUS_FAILED,
+                ),
+            ] {
+                disk.put(path, b"%PDF-unsent".as_slice()).await?;
+                let item = create!(PortalOutboxItem {
+                    owner_hash: &owner,
+                    action: PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD,
+                    payload: json!({"courses_id": 7, "meeting_id": meeting_id}),
+                    status: PortalOutboxItem::STATUS_QUEUED,
+                    confirmed_at: Some(now),
+                    file_path: Some(path.to_owned()),
+                    attempts: attempts,
+                })
+                .await?;
+                items.push((item.id, path, attempts + 1, status));
+            }
+            items
+        } else {
+            Vec::new()
+        };
 
         SendPortalOutboxJob::new(account.id)
             .send(&config, client)
@@ -1090,16 +1116,21 @@ mod tests {
             assert_eq!(queued.file_path.as_deref(), Some(path));
             assert!(disk.exists(path).await?);
         }
-        for (id, path, attempts) in no_target {
+        for (id, path, attempts, status) in no_target {
             let item = PortalOutboxItem::find(id).await?.unwrap();
-            assert_eq!(item.status, PortalOutboxItem::STATUS_FAILED);
+            assert_eq!(item.status, status);
             assert_eq!(item.attempts, attempts);
-            assert_eq!(
-                item.last_error.as_deref(),
-                Some(ASSIGNMENT_TARGET_UNAVAILABLE)
-            );
-            assert!(item.file_path.is_none());
-            assert!(!disk.exists(path).await?);
+            if status == PortalOutboxItem::STATUS_QUEUED {
+                assert_eq!(item.file_path.as_deref(), Some(path));
+                assert!(disk.exists(path).await?);
+            } else {
+                assert_eq!(
+                    item.last_error.as_deref(),
+                    Some(ASSIGNMENT_TARGET_UNAVAILABLE)
+                );
+                assert!(item.file_path.is_none());
+                assert!(!disk.exists(path).await?);
+            }
         }
         Ok(())
     }
