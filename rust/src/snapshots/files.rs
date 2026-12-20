@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use jiff::ToSpan;
-use laravel::{cache, model::create, storage};
+use laravel::{cache, config::filesystems::DiskConfig, model::create, storage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -33,10 +33,10 @@ impl ArchivedFileStore {
     }
 
     pub(crate) fn publishing_disk(&self) -> laravel::Result<storage::Disk> {
-        let disk = if self.config.disk == crate::app::SHARED_PRIVATE_DISK {
-            crate::app::PHP_PRIVATE_DISK
-        } else {
-            &self.config.disk
+        let config = laravel::config();
+        let disk = match config.filesystems.disks.get(&self.config.disk) {
+            Some(DiskConfig::ReadThrough(disk)) => &disk.primary,
+            _ => &self.config.disk,
         };
         storage::disk(disk)
     }
@@ -168,7 +168,7 @@ impl ArchivedFileStore {
             .await
     }
 
-    pub(super) async fn store(
+    async fn store(
         &self,
         owner: &str,
         candidate: &ArchivedFileCandidate,
@@ -302,4 +302,69 @@ pub(crate) fn blob_path(hash: &str) -> Result<String> {
         return Err(SnapshotError::InvalidFile);
     }
     Ok(format!("portal-archive/{}/{hash}", &hash[..2]))
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::config::portal::PortalConfig;
+    use laravel::Application;
+
+    fn app() -> Application {
+        crate::testing::configure()
+            .with_envs([
+                ("DB_CONNECTION", "sqlite"),
+                ("DATABASE_URL", "sqlite::memory:"),
+            ])
+            .refresh_database()
+            .create()
+    }
+
+    #[laravel::test(app = app)]
+    async fn storing_legacy_blob_bytes_writes_the_shared_copy(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = crate::testing::configure()
+            .with_envs([
+                ("PORTAL_SHARED_PRIVATE_ROOT", root.path().to_str().unwrap()),
+                ("DB_CONNECTION", "sqlite"),
+                ("DATABASE_URL", "sqlite::memory:"),
+            ])
+            .refresh_database()
+            .create();
+        shared
+            .scope(async || {
+                let legacy = storage::fake("local")?;
+                let bytes = b"%PDF-legacy";
+                let hash = hex::encode(Sha256::digest(bytes));
+                let path = blob_path(&hash)?;
+                legacy.put(&path, bytes.as_slice()).await?;
+                assert!(!root.path().join(&path).exists());
+                let config = laravel::config();
+                let store =
+                    ArchivedFileStore::new(config.section::<PortalConfig>().archive.files.clone());
+                let file = store
+                    .store(
+                        "student_example",
+                        &ArchivedFileCandidate {
+                            source_url: "https://portal.invalid/portal/files/new.pdf".into(),
+                            kind: "modul",
+                            title: None,
+                            course_key: None,
+                            meeting_id: None,
+                            meeting_number: None,
+                        },
+                        None,
+                        "new.pdf".into(),
+                        "application/pdf".into(),
+                        bytes.to_vec(),
+                    )
+                    .await?;
+                assert_eq!(file.sha256, hash);
+                assert_eq!(std::fs::read(root.path().join(path))?, bytes);
+                Ok(())
+            })
+            .await
+    }
 }

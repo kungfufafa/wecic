@@ -13,7 +13,6 @@ use crate::{demo, routes};
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub(crate) const SHARED_PRIVATE_DISK: &str = "portal-shared-private";
-pub(crate) const PHP_PRIVATE_DISK: &str = "php-private";
 
 pub fn configure() -> ApplicationBuilder {
     crate::http::configure(Application::configure())
@@ -36,10 +35,10 @@ pub fn configure() -> ApplicationBuilder {
                 .filter(|root| !root.trim().is_empty())
             {
                 let mut filesystems = Filesystems::from_env(env);
-                filesystems.add_disk(PHP_PRIVATE_DISK, LocalDisk::new(root));
+                filesystems.add_disk("php-private", LocalDisk::new(root));
                 filesystems.add_disk(
                     SHARED_PRIVATE_DISK,
-                    ReadThroughDisk::new(PHP_PRIVATE_DISK, "local").without_promotion(),
+                    ReadThroughDisk::new("php-private", "local").without_promotion(),
                 );
                 config.set(filesystems);
                 if portal.archive.files.disk == "local" {
