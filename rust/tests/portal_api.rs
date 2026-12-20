@@ -353,7 +353,9 @@ async fn logout_preserves_push_registrations_for_other_accounts(app: Application
         .json(json!({"push_token": other_push}))
         .await
         .assert_ok();
-    let tokens = PortalPushToken::query().pluck(PortalPushToken::token).await?;
+    let tokens = PortalPushToken::query()
+        .pluck(PortalPushToken::token)
+        .await?;
     assert_eq!(tokens, [other_push]);
     Ok(())
 }

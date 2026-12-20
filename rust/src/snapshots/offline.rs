@@ -130,7 +130,7 @@ impl OfflineAccess {
         }
         let owner = self.adopt_owner(username).await;
         if let Some(mut account) = PortalOfflineAccount::query()
-            .filter(PortalOfflineAccount::for_owner(&owner))
+            .filter(PortalOfflineAccount::owner_hash.eq(&owner))
             .first()
             .await?
         {
