@@ -426,20 +426,24 @@ fn paragraphs(xml: &[u8], paragraph: &[u8], text_run: &[u8]) -> Result<String, S
     let mut in_text = false;
     let mut text = String::new();
     let mut lines = Vec::new();
+    let mut end_line = |text: &mut String| {
+        if !text.trim().is_empty() {
+            lines.push(text.trim().to_owned());
+        }
+        text.clear();
+    };
     loop {
         match reader
             .read_event()
             .map_err(|_| SourceError::InvalidDocument)?
         {
-            Event::Start(event) if event.name().as_ref() == paragraph => depth += 1,
+            Event::Start(event) if event.name().as_ref() == paragraph => {
+                end_line(&mut text);
+                depth += 1;
+            }
             Event::End(event) if event.name().as_ref() == paragraph => {
+                end_line(&mut text);
                 depth -= 1;
-                if depth == 0 {
-                    if !text.trim().is_empty() {
-                        lines.push(text.trim().to_owned());
-                    }
-                    text.clear();
-                }
             }
             Event::Start(event) if depth > 0 && event.name().as_ref() == text_run => in_text = true,
             Event::End(event) if event.name().as_ref() == text_run => in_text = false,
@@ -472,4 +476,27 @@ fn paragraphs(xml: &[u8], paragraph: &[u8], text_run: &[u8]) -> Result<String, S
         }
     }
     Ok(normalize(&lines.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paragraphs;
+
+    #[test]
+    fn docx_text_box_paragraphs_stay_separate_in_document_order() {
+        let xml = br#"
+            <w:p>
+                <w:r><w:t>Before</w:t></w:r>
+                <w:r><w:pict><w:txbxContent>
+                    <w:p><w:r><w:t>First</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>Second</w:t></w:r><w:r><w:t> line</w:t></w:r></w:p>
+                </w:txbxContent></w:pict></w:r>
+                <w:r><w:t>After</w:t></w:r>
+            </w:p>
+        "#;
+        assert_eq!(
+            paragraphs(xml, b"w:p", b"w:t").unwrap(),
+            "Before\nFirst\nSecond line\nAfter"
+        );
+    }
 }
