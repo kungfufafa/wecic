@@ -64,6 +64,15 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
                 route.patch("/notebooks/{notebook}", notebooks::update);
                 route.delete("/notebooks/{notebook}", notebooks::destroy);
                 route.delete("/notebooks/{notebook}/sources/{source}", sources::destroy);
+                route
+                    .post("/notebooks/{notebook}/sources", sources::store)
+                    .middleware(PortalRateLimiter::NotebookSources);
+                route
+                    .post(
+                        "/notebooks/{notebook}/sources/{source}/retry",
+                        sources::retry,
+                    )
+                    .middleware(PortalRateLimiter::NotebookSources);
                 route.patch("/notebooks/{notebook}/messages/{message}", messages::update);
                 route.delete(
                     "/notebooks/{notebook}/messages/{message}",

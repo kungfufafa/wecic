@@ -1,5 +1,5 @@
 use laravel::db::{self, col, values};
-use laravel::http::{Request, Response};
+use laravel::http::{Json, Request, Response};
 use laravel::{Result, report};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -21,6 +21,19 @@ pub(super) struct Processors {
 }
 
 impl Processors {
+    pub(super) async fn refusal(&self, owner: &str) -> Result<Option<Response>> {
+        if self.granted(owner).await? {
+            return Ok(None);
+        }
+        Ok(Some(Response::new(Json(json!({
+            "status":"error",
+            "message":format!("Fitur AI Notebook mengirim pertanyaan dan isi sumbermu (teks, PDF, gambar) ke {}. Setujui dulu pengiriman data ini sebelum memakai AI.", self.label),
+            "reason":"ai_consent_required",
+            "data":{"ai_consent":self.state(owner).await?},
+            "meta":{"timestamp":iso(laravel::now().timestamp()),"campus_session_valid":true}
+        }))).with_status(403)))
+    }
+
     pub(super) async fn granted(&self, owner: &str) -> Result<bool> {
         Ok(record(owner)
             .await?

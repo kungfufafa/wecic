@@ -47,13 +47,20 @@ pub(super) fn source_limit(notebook: &Notebook) -> usize {
     .max(1)
 }
 
-pub(super) async fn spend_read(owner: &str) -> Result<bool> {
+pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<bool> {
     let key = format!("notebook-reads:{owner}:{}", today());
     cache::lock(&format!("{key}:lock"), 5.seconds())?
         .block(5.seconds())
         .get(|| async {
             let used = cache::get::<u32>(&key).await?.unwrap_or_default();
-            if used >= limits().limits.daily_source_reads.max(1) {
+            let limits = limits().limits;
+            let daily = limits.daily_source_reads.max(1);
+            let reserved = if automatic {
+                limits.reserved_source_reads.min(daily / 2)
+            } else {
+                0
+            };
+            if used >= daily - reserved {
                 return Ok(false);
             }
             cache::increment_or_add(&key, 1, Duration::from_secs(86_400)).await?;
@@ -75,7 +82,7 @@ pub(super) async fn add_text(
         .filter(|provider| provider.is_usable());
     let summarize = if let Some(provider) = provider
         && settings.processors()?.granted(&notebook.owner_hash).await?
-        && spend_read(&notebook.owner_hash).await?
+        && spend_read(&notebook.owner_hash, false).await?
     {
         Some(provider)
     } else {
@@ -103,7 +110,7 @@ pub(super) async fn add_text(
         .ok_or_else(|| laravel::abort(404))
 }
 
-async fn index(
+pub(super) async fn index(
     notebook: i64,
     source: i64,
     pages: Vec<SourcePage>,

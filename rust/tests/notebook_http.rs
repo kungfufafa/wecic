@@ -221,6 +221,154 @@ async fn deleting_a_course_source_remembers_the_dismissal_and_cascades_chunks(ap
 }
 
 #[laravel::test(app = app)]
+async fn sources_validate_consent_and_advance_requested_readings_after_delete(app: Application) {
+    use app::models::NotebookSource;
+    use laravel::db::{self, values};
+    use laravel::http::client::Attachment;
+
+    let _disk = laravel::storage::fake("local").unwrap();
+    seed_campus("source-ingest").await;
+    let key = format!("portal_owner_{}", hash_sanctum_token("source-ingest"));
+    laravel::cache::put(&key, "student_source_ingest", 1.hours())
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {
+            "id": 1_i64, "owner_hash": "student_source_ingest", "title": "Reading",
+        })
+        .await
+        .unwrap();
+    let session = json!({"campus_session_token":"source-ingest","_token":"csrf"});
+    let post = |path| {
+        app.post(path)
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+    };
+    post("/api/notebooks/1/sources")
+        .json(json!({"type":"text","title":"Week 1"}))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.content.0", "Isi catatan masih kosong.");
+    post("/api/v1/notebooks/1/sources")
+        .json(json!({"type":"text","title":"Week 1","content":"A note."}))
+        .await
+        .assert_status(201)
+        .assert_json_path("data.sources.0.status", "ready");
+    post("/api/notebooks/1/sources")
+        .form([("type", "upload")])
+        .attach(
+            "file",
+            Attachment::from_data("Lecture content.", "lecture.txt"),
+        )
+        .await
+        .assert_status(403)
+        .assert_json_path("reason", "ai_consent_required");
+    post("/api/v1/ai-consent")
+        .json(json!({"accept":true}))
+        .await
+        .assert_ok();
+    let now = laravel::now().timestamp();
+    for id in 2_i64..=5 {
+        db::table("notebook_sources")
+            .insert(values! {
+                "id":id,"notebook_id":1_i64,"kind":"upload","title":"In flight",
+                "status":"pending","queued_at":now,"updated_at":now,
+            })
+            .await
+            .unwrap();
+    }
+    post("/api/v1/notebooks/1/sources")
+        .form([("type", "upload")])
+        .attach(
+            "file",
+            Attachment::from_data("Lecture content.", "lecture.txt"),
+        )
+        .await
+        .assert_status(201)
+        .assert_json_path("data.sources.0.waiting", true);
+    app.delete("/api/notebooks/1/sources/2")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .await
+        .assert_ok();
+    app.get("/api/v1/notebooks/1/sources/6/chunks")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.source.status", "ready")
+        .assert_json_path("data.chunks.0.content", "Lecture content.");
+    let upload = NotebookSource::find(6).await.unwrap().unwrap();
+    let path = upload.disk_path.unwrap();
+    app.delete("/api/notebooks/1/sources/6")
+        .header("x-csrf-token", "csrf")
+        .with_session(session)
+        .await
+        .assert_ok();
+    assert!(
+        !laravel::storage::disk("local")
+            .unwrap()
+            .exists(&path)
+            .await
+            .unwrap()
+    );
+}
+
+#[laravel::test(app = app)]
+async fn archived_source_import_filters_by_owner_and_can_retry_missing_blob(app: Application) {
+    use laravel::db::{self, values};
+
+    let _disk = laravel::storage::fake("local").unwrap();
+    seed_campus("archive-import").await;
+    let key = format!("portal_owner_{}", hash_sanctum_token("archive-import"));
+    laravel::cache::put(&key, "student_import", 1.hours())
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {
+            "id":1_i64,"owner_hash":"student_import","title":"Archive",
+        })
+        .await
+        .unwrap();
+    for (id, owner) in [(1_i64, "student_import"), (2, "student_other")] {
+        db::table("portal_archived_files").insert(values! {
+            "id":id,"owner_hash":owner,"kind":"modul","source_url":format!("https://portal.invalid/{id}"),
+            "filename":"lecture.txt","mime":"text/plain","size":14_i64,"sha256":"abcdef","archived_at":laravel::now().timestamp(),
+        }).await.unwrap();
+    }
+    let session = json!({"campus_session_token":"archive-import","_token":"csrf"});
+    let post = |path| {
+        app.post(path)
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+    };
+    post("/api/ai-consent")
+        .json(json!({"accept":true}))
+        .await
+        .assert_ok();
+    post("/api/v1/notebooks/1/sources")
+        .json(json!({"type":"archived_file","archived_file_ids":[2]}))
+        .await
+        .assert_status(422)
+        .assert_json_path("message", "Berkas materi tidak ditemukan di arsipmu.");
+    post("/api/notebooks/1/sources")
+        .json(json!({"type":"archived_file","archived_file_ids":[1,2,1]}))
+        .await
+        .assert_status(201)
+        .assert_json_path("data.sources.0.archived_file_id", 1)
+        .assert_json_path("data.sources.0.error", "Berkas arsipnya sudah tidak ada.");
+    laravel::storage::disk("local")
+        .unwrap()
+        .put("portal-archive/ab/abcdef", "Lecture notes.")
+        .await
+        .unwrap();
+    post("/api/v1/notebooks/1/sources/1/retry")
+        .await
+        .assert_ok()
+        .assert_json_path("data.source.status", "ready");
+    assert_eq!(db::table("notebook_sources").count().await.unwrap(), 1);
+}
+
+#[laravel::test(app = app)]
 async fn notes_copy_text_and_quiz_practice_scores_server_side(app: Application) {
     use laravel::db::{self, values};
 

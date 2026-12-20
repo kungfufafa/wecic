@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use laravel::Result;
 use laravel::db::{self, values};
-use laravel::http::{Request, Response};
+use laravel::http::{Request, Response, UploadedFile};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -12,7 +12,185 @@ use crate::models::{
     Notebook, NotebookChunk, NotebookDismissal, NotebookMessage, NotebookSource, PortalArchivedFile,
 };
 
-use super::{finish, invalid, iso, library, messages, owned_notebook, route_id, status};
+use super::{
+    finish, ingestion, input, integer, invalid, iso, library, messages, owned_notebook, route_id,
+    settings::OwnerSettings, status,
+};
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Upload {
+    file: Option<UploadedFile>,
+}
+
+fn text_field<'a>(
+    body: &'a Value,
+    key: &'static str,
+    required: bool,
+    max: usize,
+    missing: &'static str,
+    long: &'static str,
+    errors: &mut Vec<(String, String)>,
+) -> Option<&'a str> {
+    let error = match body.get(key) {
+        None | Some(Value::Null) if !required => return None,
+        None | Some(Value::Null) => missing,
+        Some(Value::String(text)) if text.trim().is_empty() && required => missing,
+        Some(Value::String(text)) if text.trim().chars().count() > max => long,
+        Some(Value::String(text)) => return Some(text.trim()),
+        _ if key == "title" => "The title field must be a string.",
+        _ => "The content field must be a string.",
+    };
+    errors.push((key.into(), error.into()));
+    None
+}
+
+pub(crate) async fn store(mut request: Request) -> Response {
+    let result = async {
+        let Some(id) = route_id(&request, "notebook") else {
+            return Ok(status(404, "Endpoint tidak ditemukan.", None));
+        };
+        let body = input(&mut request).await?;
+        let config = library::limits();
+        let mut errors = Vec::<(String, String)>::new();
+        let kind = body["type"].as_str().map(str::trim);
+        let text = kind == Some(NotebookSource::KIND_TEXT);
+        let upload = kind == Some(NotebookSource::KIND_UPLOAD);
+        let archive = kind == Some(NotebookSource::KIND_ARCHIVED_FILE);
+        if !text && !upload && !archive {
+            errors.push(("type".into(), if body["type"].is_null() || kind == Some("") { "Pilih jenis sumber." } else { "Jenis sumber tidak dikenal." }.into()));
+        }
+        let title = text_field(&body, "title", text, 120, "Beri judul catatan.", "Judul catatan maksimal 120 karakter.", &mut errors);
+        let content = text_field(&body, "content", text, config.limits.max_text_chars, "Isi catatan masih kosong.", "Catatan terlalu panjang.", &mut errors);
+        let mut archive_ids = Vec::new();
+        match body.get("archived_file_ids") {
+            None | Some(Value::Null) if archive => errors.push(("archived_file_ids".into(),"Pilih minimal satu berkas materi.".into())),
+            None => (),
+            Some(Value::Array(items)) => {
+                if items.is_empty() { errors.push(("archived_file_ids".into(),"Pilih minimal satu berkas materi.".into())); }
+                if items.len() > 30 { errors.push(("archived_file_ids".into(),"Maksimal 30 berkas sekaligus.".into())); }
+                for (i, item) in items.iter().enumerate() {
+                    match integer(item) {
+                        Some(id) if id > 0 => archive_ids.push(id),
+                        Some(_) => errors.push((format!("archived_file_ids.{i}"),"Id berkas tidak valid.".into())),
+                        None => errors.push((format!("archived_file_ids.{i}"),"Id berkas harus berupa angka.".into())),
+                    }
+                }
+            }
+            _ => errors.push(("archived_file_ids".into(),"Daftar berkas tidak valid.".into())),
+        }
+        let mut file = None;
+        if upload || body.get("file").is_some() || request.header("content-type").is_some_and(|mime| mime.starts_with("multipart/form-data")) {
+            match request.validate::<Upload>().await {
+                Ok(Upload { file: None }) if upload => errors.push(("file".into(),"Pilih berkas yang ingin diunggah.".into())),
+                Ok(Upload { file: received }) => file = received,
+                Err(_) => errors.push(("file".into(),"Berkas gagal diunggah.".into())),
+            }
+        }
+        let mut mime = None;
+        if let Some(file) = &file {
+            if file.size() > config.limits.max_upload_kb.saturating_mul(1024) {
+                errors.push(("file".into(),format!("Ukuran berkas maksimal {} MB.", (config.limits.max_upload_kb + 512) / 1024)));
+            } else {
+                let extension = file.extension().or_else(|| file.client_extension().filter(|ext| matches!(ext.to_ascii_lowercase().as_str(), "txt" | "md")));
+                if extension.is_some_and(|ext| config.uploads.mimes.iter().any(|allowed| allowed.eq_ignore_ascii_case(ext))) {
+                    mime = Some(file.content_type().unwrap_or("text/plain"));
+                } else {
+                    errors.push(("file".into(),"Format berkas harus PDF, DOCX, PPTX, TXT, MD, PNG, atau JPG.".into()));
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Ok(invalid(&errors.iter().map(|(key, value)| (key, value.as_str())).collect::<Vec<_>>()));
+        }
+        let Some(notebook) = owned_notebook(&request, id).await? else {
+            return Ok(status(404, "Notebook tidak ditemukan.", None));
+        };
+        if !text {
+            let settings = OwnerSettings::load(&notebook.owner_hash).await?;
+            if let (Some(file), Some(mime)) = (&file, mime) {
+                let providers = settings.providers()?;
+                let reader = crate::notebook::documents::SourceReader::new(&config, &providers);
+                if let Some(error) = reader.unreadable(&file.bytes().await?, mime, file.client_name()) {
+                    return Ok(invalid(&[("file", error.to_string().as_str())]));
+                }
+            }
+            if let Some(refusal) = settings.processors()?.refusal(&notebook.owner_hash).await? {
+                return Ok(refusal);
+            }
+        }
+        let room = (library::source_limit(&notebook) as u64).saturating_sub(notebook.sources().count().await?);
+        if room == 0 {
+            return Ok(status(422,"Notebook ini sudah mencapai batas jumlah sumber.",None));
+        }
+        let mut ids = Vec::new();
+        if text {
+            ids.push(library::add_text(&notebook, title.unwrap_or_default(), content.unwrap_or_default()).await?.id);
+        } else if upload {
+            ids.push(ingestion::add_upload(&notebook, file.as_ref().expect("validated upload"), mime.expect("validated MIME")).await?);
+        } else {
+            let files = PortalArchivedFile::query().filter(PortalArchivedFile::for_owner(&notebook.owner_hash)
+                & PortalArchivedFile::id.is_in(archive_ids)).order_by(PortalArchivedFile::id.asc()).get().await?;
+            let mut new = 0;
+            for file in &files {
+                if ingestion::existing_archive(&notebook, file).await?.is_none() { new += 1; }
+            }
+            if new > room {
+                return Ok(status(422,format!("Notebook ini hanya bisa menambah {room} sumber lagi. Pilih paling banyak {room} berkas, atau hapus sumber yang tidak perlu dulu."),None));
+            }
+            for file in files {
+                if let Some(id) = ingestion::add_archive(&notebook, &file, true).await? { ids.push(id); }
+            }
+        }
+        if ids.is_empty() {
+            return Ok(status(422,"Berkas materi tidak ditemukan di arsipmu.",None));
+        }
+        if !text { ingestion::advance(&notebook).await?; }
+        db::table("notebooks").filter(Notebook::id.eq(id))
+            .update(values! {"updated_at":laravel::now().timestamp()}).await?;
+        let sources = notebook.sources().filter(NotebookSource::id.is_in(ids)).order_by(NotebookSource::id.asc()).get().await?;
+        let waiting = sources.iter().filter(|source| source.status == NotebookSource::STATUS_PENDING && source.queued_at.is_none()).count();
+        let message = if waiting > 0 {
+            format!("Sumber ditambahkan. {waiting} berkas menunggu giliran dibaca dan menyusul otomatis.")
+        } else { "Sumber ditambahkan.".into() };
+        Ok(status(201,message,Some(json!({"sources":sources.iter().map(payload).collect::<Vec<_>>()}))))
+    }.await;
+    finish(result, "Gagal menambah sumber")
+}
+
+pub(crate) async fn retry(request: Request) -> Response {
+    let result = async {
+        let (Some(id), Some(source_id)) =
+            (route_id(&request, "notebook"), route_id(&request, "source"))
+        else {
+            return Ok(status(404, "Endpoint tidak ditemukan.", None));
+        };
+        let Some(notebook) = owned_notebook(&request, id).await? else {
+            return Ok(status(404, "Notebook tidak ditemukan.", None));
+        };
+        let Some(source) = notebook
+            .sources()
+            .filter(NotebookSource::id.eq(source_id))
+            .first()
+            .await?
+        else {
+            return Ok(status(404, "Sumber tidak ditemukan.", None));
+        };
+        let settings = OwnerSettings::load(&notebook.owner_hash).await?;
+        if let Some(refusal) = settings.processors()?.refusal(&notebook.owner_hash).await? {
+            return Ok(refusal);
+        }
+        ingestion::retry(&source).await?;
+        let source = NotebookSource::find(source_id).await?.unwrap_or(source);
+        Ok(status(
+            200,
+            "Sumber dibaca ulang.",
+            Some(json!({"source":payload(&source)})),
+        ))
+    }
+    .await;
+    finish(result, "Gagal membaca ulang sumber")
+}
 
 static NOTE_MARKS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)|[*_`]+").unwrap());
@@ -77,6 +255,7 @@ pub(crate) async fn destroy(request: Request) -> Response {
             .filter(NotebookSource::id.eq(source_id))
             .delete()
             .await?;
+        ingestion::advance(&notebook).await?;
         Ok(status(200, "Sumber dihapus.", None))
     }
     .await;
@@ -146,7 +325,7 @@ fn strings(value: Option<&Value>) -> Vec<&str> {
         .collect()
 }
 
-pub(super) fn payload(source: &NotebookSource) -> Value {
+pub(super) fn stalled(source: &NotebookSource) -> bool {
     let (started, timeout) = match source.status.as_str() {
         NotebookSource::STATUS_PROCESSING => {
             (source.updated_at, NotebookSource::STALLED_AFTER_SECONDS)
@@ -157,17 +336,20 @@ pub(super) fn payload(source: &NotebookSource) -> Value {
         ),
         _ => (None, 0),
     };
-    let stalled = started.is_some_and(|started| {
+    started.is_some_and(|started| {
         started
             .checked_add(Duration::from_secs(timeout as u64))
             .is_ok_and(|deadline| deadline < laravel::now().timestamp())
-    });
+    })
+}
+
+pub(super) fn payload(source: &NotebookSource) -> Value {
     json!({
         "id":source.id, "kind":source.kind, "title":source.title, "meeting_id":source.meeting_id,
         "meeting_number":source.meeting_number, "mime":source.mime, "status":source.status,
         "error":source.error, "summary":source.summary, "topics":strings(source.topics.as_ref()),
         "suggested_questions":strings(source.suggested_questions.as_ref()), "char_count":source.char_count,
-        "page_count":source.page_count, "truncated":source.truncated, "stalled":stalled,
+        "page_count":source.page_count, "truncated":source.truncated, "stalled":stalled(source),
         "waiting":source.status == NotebookSource::STATUS_PENDING && source.queued_at.is_none(),
         "archived_file_id":source.portal_archived_file_id, "created_at":source.created_at.map(iso),
     })
