@@ -7,8 +7,10 @@ PHP scheduler, the database, Redis, or Reverb. Keep those services running.
 ## Preflight
 
 - Use Docker Compose 2.24+ (optional `env_file` syntax). By default nginx
-  publishes plain HTTP on port 8080 (`PROXY_HTTP_PORT` overrides it). Restrict
-  access to a trusted TLS edge/private network. At the edge, keep existing
+  publishes plain HTTP on `127.0.0.1:8090` behind the existing TLS-terminating
+  edge proxy, avoiding Reverb's `127.0.0.1:8080` listener. Override with
+  `PROXY_BIND_HOST` and `PROXY_HTTP_PORT` only as needed; don't expose the
+  plain HTTP listener publicly. At the edge, keep existing
   Reverb/WebSocket routing and upload limits, and configure trusted proxy hops
   so the apps see the real client and HTTPS scheme. The shipped nginx config
   forwards its own scheme; if the edge terminates TLS, configure the sidecar to
@@ -56,7 +58,7 @@ The worker consumes only the Rust queue, and `schedule:work` should have one
 Rust replica. Verify both processes stay up without errors; smoke-test actual
 job execution when Rust jobs are registered. Keep PHP Horizon and cron active.
 
-Set `base=http://127.0.0.1:${PROXY_HTTP_PORT:-8080}` and set `site` to the
+Set `base=http://${PROXY_BIND_HOST:-127.0.0.1}:${PROXY_HTTP_PORT:-8090}` and set `site` to the
 hostname in `APP_URL` (for example, `mycic.example.ac.id`). Send that Host
 header when probing the local proxy: Rust's normal routes reject untrusted hosts.
 
