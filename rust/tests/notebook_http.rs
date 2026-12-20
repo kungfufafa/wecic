@@ -45,6 +45,74 @@ async fn seed_campus(token: &str) {
 }
 
 #[laravel::test(app = app)]
+async fn notes_copy_text_and_quiz_practice_scores_server_side(app: Application) {
+    use laravel::db::{self, values};
+
+    seed_campus("notes-campus").await;
+    let owner_key = format!("portal_owner_{}", hash_sanctum_token("notes-campus"));
+    laravel::cache::put(&owner_key, "student_notes", 1.hours())
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {"id": 1_i64, "owner_hash": "student_notes", "title": "Study notes"})
+        .await
+        .unwrap();
+    for (id, kind, content) in [
+        (1_i64, "chat", "The answer"),
+        (
+            2,
+            "quiz",
+            r#"[{"answer_index":0},{"answer_index":1},{"answer_index":2}]"#,
+        ),
+    ] {
+        db::table("notebook_messages").insert(values! {
+            "id": id, "notebook_id": 1_i64, "role": "assistant", "kind": kind, "content": content,
+        }).await.unwrap();
+    }
+    let session = json!({"campus_session_token":"notes-campus", "_token":"csrf"});
+    app.post("/api/v1/notebooks/1/notes")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"from_message_id":1}))
+        .with_session(session.clone())
+        .await
+        .assert_status(201)
+        .assert_json_path("data.message.content", "The answer")
+        .assert_json_path("data.message.context.from_message_id", 1)
+        .assert_json_path("data.message.pinned", true);
+    app.patch("/api/notebooks/1/messages/3")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"content":"Edited note","pinned":false}))
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.message.content", "Edited note")
+        .assert_json_path("data.message.pinned", false);
+    app.patch("/api/v1/notebooks/1/messages/2")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"practice":{"choices":[0,0,0],"flagged":[2],"score":30}}))
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.message.content", "")
+        .assert_json_path("data.message.context.practice.score", 1)
+        .assert_json_path("data.message.context.practice.total", 2)
+        .assert_json_path("data.message.context.practice.missed", vec![1]);
+    app.delete("/api/v1/notebooks/1/messages/3")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("message", "Pesan dihapus.");
+    app.patch("/api/notebooks/1/messages/3")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"pinned":true}))
+        .with_session(session)
+        .await
+        .assert_status(404)
+        .assert_json_path("message", "Pesan tidak ditemukan.");
+}
+
+#[laravel::test(app = app)]
 async fn review_import_grade_suspend_and_resume_across_prefixes(app: Application) {
     use laravel::db::{self, values};
 

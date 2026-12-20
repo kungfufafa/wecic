@@ -14,7 +14,7 @@ use crate::notebook::review::{
     SchedulingState, preview,
 };
 
-use super::{auth::owner, finish, invalid, iso, status};
+use super::{auth::owner, boolean, finish, input, invalid, iso, route_id as id, status};
 
 const TABLE: &str = "notebook_review_cards";
 
@@ -116,15 +116,6 @@ pub(crate) async fn index(request: Request) -> Response {
     finish(result, "Gagal memuat ulasan")
 }
 
-fn id(request: &Request, name: &str) -> Option<i64> {
-    let value = request.route(name)?;
-    if value.bytes().all(|byte| byte.is_ascii_digit()) {
-        value.parse().ok()
-    } else {
-        None
-    }
-}
-
 fn not_found(message: &str) -> Response {
     status(404, message, None)
 }
@@ -148,11 +139,6 @@ async fn card_response(id: i64, owner: &str, now: Timestamp, message: &str) -> R
             "card": payload(&row, title.as_deref(), review_time(now)), "counts": counts(owner, now).await?,
         })),
     ))
-}
-
-async fn input(request: &mut Request) -> Result<Value> {
-    request.load_input().await?;
-    request.parse()
 }
 
 pub(crate) async fn grade(mut request: Request) -> Response {
@@ -186,14 +172,6 @@ pub(crate) async fn grade(mut request: Request) -> Response {
         card_response(id, &owner, now, "Ulasan disimpan.").await
     }.await;
     finish(result, "Gagal menyimpan ulasan")
-}
-
-fn boolean(value: &Value) -> Option<bool> {
-    value.as_bool().or(match (value.as_i64(), value.as_str()) {
-        (Some(1), _) | (_, Some("1")) => Some(true),
-        (Some(0), _) | (_, Some("0")) => Some(false),
-        _ => None,
-    })
 }
 
 pub(crate) async fn update(mut request: Request) -> Response {

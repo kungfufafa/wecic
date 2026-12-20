@@ -1,12 +1,51 @@
 pub(crate) mod auth;
 pub(crate) mod consent;
+pub(crate) mod messages;
 pub(crate) mod review;
 pub(crate) mod settings;
 
-use laravel::http::{Json, Response};
+use laravel::http::{Json, Request, Response};
 use laravel::time::Timestamp;
 use laravel::{Result, report};
 use serde_json::{Value, json};
+
+use crate::models::Notebook;
+
+fn route_id(request: &Request, name: &str) -> Option<i64> {
+    let value = request.route(name)?;
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+async fn owned_notebook(request: &Request, id: i64) -> Result<Option<Notebook>> {
+    let owner = auth::owner(request).await?;
+    Notebook::query()
+        .filter(Notebook::for_owner(&owner) & Notebook::id.eq(id))
+        .first()
+        .await
+}
+
+async fn input(request: &mut Request) -> Result<Value> {
+    request.load_input().await?;
+    request.parse()
+}
+
+fn integer(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+fn boolean(value: &Value) -> Option<bool> {
+    value.as_bool().or(match (value.as_i64(), value.as_str()) {
+        (Some(1), _) | (_, Some("1")) => Some(true),
+        (Some(0), _) | (_, Some("0")) => Some(false),
+        _ => None,
+    })
+}
 
 pub(super) fn iso(time: Timestamp) -> String {
     time.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
@@ -31,11 +70,11 @@ fn finish(result: Result<Response>, prefix: &str) -> Response {
     })
 }
 
-fn invalid(fields: &[(&str, &str)]) -> Response {
+fn invalid<K: AsRef<str>>(fields: &[(K, &str)]) -> Response {
     let errors = fields
         .iter()
         .fold(serde_json::Map::new(), |mut errors, (key, message)| {
-            errors.insert((*key).to_owned(), json!([message]));
+            errors.insert(key.as_ref().to_owned(), json!([message]));
             errors
         });
     Response::new(Json(json!({
