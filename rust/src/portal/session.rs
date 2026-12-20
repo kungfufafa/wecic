@@ -1,9 +1,10 @@
-use super::cookies::PortalCookies;
-use super::{Credentials, PortalClient, PortalConnection, PortalError};
+use super::cookies::{PhpCookies, PortalCookies};
+use super::{Credentials, PortalClient, PortalConnection, PortalError, php_cache, reviewer};
 use crate::demo::Mode;
 use jiff::{SignedDuration, Timestamp, ToSpan};
 use laravel::{cache, crypt};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -32,6 +33,23 @@ pub struct PortalSession {
     sandbox: Option<Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laravel_session_id: Option<String>,
+    #[serde(skip)]
+    php_cookies: Option<PhpCookies>,
+}
+
+#[derive(Deserialize)]
+struct PhpSession {
+    token: String,
+    username: String,
+    user_info: Value,
+    login_time: Timestamp,
+    last_activity: Timestamp,
+    expires_at: Timestamp,
+    upstream_checked_at: Option<Timestamp>,
+    is_active: bool,
+    #[serde(default)]
+    offline: bool,
+    cookies: PhpCookies,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,20 +86,27 @@ impl PortalSessionManager {
     ) -> Result<(String, PortalSession), PortalError> {
         let login = self.client.login(username, password).await?;
         let now = Timestamp::now();
-        let encrypted_credentials = if self.client.config.auto_relogin && may_keep_password {
-            Some(
-                Credentials {
-                    username: username.to_owned(),
-                    password: password.to_owned(),
-                    created_at: now.to_string(),
-                }
-                .encrypt()?,
-            )
-        } else {
-            None
-        };
+        let reviewer = login.connection.reviewer;
+        let encrypted_credentials =
+            if !reviewer && self.client.config.auto_relogin && may_keep_password {
+                Some(
+                    Credentials {
+                        username: username.to_owned(),
+                        password: password.to_owned(),
+                        created_at: now.to_string(),
+                    }
+                    .encrypt()?,
+                )
+            } else {
+                None
+            };
         let session = PortalSession {
-            username: username.to_owned(),
+            username: if reviewer {
+                reviewer::SESSION_USERNAME
+            } else {
+                username
+            }
+            .to_owned(),
             user_info: login.user_info,
             login_time: now,
             last_activity: now,
@@ -94,6 +119,7 @@ impl PortalSessionManager {
             upstream_revision: 0,
             sandbox: None,
             laravel_session_id: None,
+            php_cookies: None,
         };
         self.store_new_session(session).await
     }
@@ -119,6 +145,7 @@ impl PortalSessionManager {
             upstream_revision: 0,
             sandbox: Some(mode),
             laravel_session_id: Some(laravel_session_id),
+            php_cookies: None,
         })
         .await
     }
@@ -135,9 +162,34 @@ impl PortalSessionManager {
     }
 
     pub async fn get_session(&self, token: &str) -> Result<Option<PortalSession>, PortalError> {
-        cache::get(&self.key(token))
+        let native = cache::get(&self.key(token))
             .await
-            .map_err(|_| PortalError::SessionStorage)
+            .map_err(|_| PortalError::SessionStorage)?;
+        match native {
+            Some(session) => Ok(Some(session)),
+            None => self.get_php_session(token).await,
+        }
+    }
+
+    async fn get_php_session(&self, token: &str) -> Result<Option<PortalSession>, PortalError> {
+        if self.client.config.cache.php.is_none()
+            || token.len() != 64
+            || !token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return Ok(None);
+        }
+        if cache::get::<bool>(&self.php_logout_key(token))
+            .await
+            .map_err(|_| PortalError::SessionStorage)?
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let stored = php_cache::read(&self.client.config, &self.key(token)).await?;
+        Ok(stored
+            .and_then(|value| serde_json::from_value::<PhpSession>(value).ok())
+            .filter(|session| session.token == token && !session.username.is_empty())
+            .map(Into::into))
     }
 
     pub async fn validate_session(&self, token: &str) -> Result<bool, PortalError> {
@@ -175,7 +227,7 @@ impl PortalSessionManager {
             return Ok(KeepAliveOutcome::Missing);
         };
         if let Some(state) = stale_state(&session, Timestamp::now()) {
-            return if state == KeepAliveOutcome::Idle {
+            return if state == KeepAliveOutcome::Idle && session.php_cookies.is_none() {
                 self.finish_ping(token, &session, Ping::Expired).await
             } else {
                 Ok(state)
@@ -185,9 +237,15 @@ impl PortalSessionManager {
             && !connection.cookies.values().is_empty()
             && self.client.is_session_alive(&connection).await?
         {
-            return self
-                .finish_ping(token, &session, Ping::Alive(seal_cookies(&connection)?))
-                .await;
+            return if session.php_cookies.is_some() {
+                Ok(KeepAliveOutcome::Alive)
+            } else {
+                self.finish_ping(token, &session, Ping::Alive(seal_cookies(&connection)?))
+                    .await
+            };
+        }
+        if session.php_cookies.is_some() {
+            return Ok(KeepAliveOutcome::Expired);
         }
 
         let credentials = session
@@ -252,7 +310,20 @@ impl PortalSessionManager {
             .await
             .map_err(|_| PortalError::SessionStorage)?;
         let Some(session) = stored else {
-            return Ok(false);
+            let Some(session) = self.get_php_session(token).await? else {
+                return Ok(false);
+            };
+            cache::put(&self.php_logout_key(token), &true, self.session_ttl())
+                .await
+                .map_err(|_| PortalError::SessionStorage)?;
+            if logout
+                && session.is_active
+                && !session.is_offline
+                && let Ok(Some(connection)) = self.open_connection(&session)
+            {
+                self.client.logout(&connection).await;
+            }
+            return Ok(true);
         };
         if logout
             && session.is_active
@@ -265,31 +336,39 @@ impl PortalSessionManager {
     }
 
     async fn touch(&self, token: &str, force: bool) -> Result<bool, PortalError> {
-        self.mutate(token, |stored| {
-            let Some(session) = stored else {
-                return (false, false);
-            };
-            let now = Timestamp::now();
-            if !session.is_active {
-                return (false, false);
-            }
-            if session.expires_at <= now {
-                end(session);
-                return (false, true);
-            }
-            if !force
-                && after(
-                    session.last_activity,
-                    self.client.config.session_activity_touch_interval,
-                ) > now
-            {
-                return (true, false);
-            }
-            session.last_activity = now;
-            session.expires_at = self.expires_at(now);
-            (true, true)
-        })
-        .await
+        let native = self
+            .mutate(token, |stored| {
+                let Some(session) = stored else {
+                    return (None, false);
+                };
+                let now = Timestamp::now();
+                if !session.is_active {
+                    return (Some(false), false);
+                }
+                if session.expires_at <= now {
+                    end(session);
+                    return (Some(false), true);
+                }
+                if !force
+                    && after(
+                        session.last_activity,
+                        self.client.config.session_activity_touch_interval,
+                    ) > now
+                {
+                    return (Some(true), false);
+                }
+                session.last_activity = now;
+                session.expires_at = self.expires_at(now);
+                (Some(true), true)
+            })
+            .await?;
+        match native {
+            Some(valid) => Ok(valid),
+            None => Ok(self
+                .get_php_session(token)
+                .await?
+                .is_some_and(|session| session.is_active && session.expires_at > Timestamp::now())),
+        }
     }
 
     async fn finish_ping(
@@ -370,6 +449,10 @@ impl PortalSessionManager {
         format!("{}{token}", self.client.config.session_prefix)
     }
 
+    fn php_logout_key(&self, token: &str) -> String {
+        format!("{}:php-logout", self.key(token))
+    }
+
     fn session_ttl(&self) -> SignedDuration {
         config_duration(
             self.client
@@ -387,6 +470,12 @@ impl PortalSessionManager {
         &self,
         session: &PortalSession,
     ) -> Result<Option<PortalConnection>, PortalError> {
+        if let Some(cookies) = &session.php_cookies {
+            return cookies
+                .open()
+                .map(|cookies| self.client.connect(cookies))
+                .transpose();
+        }
         let cookies = session
             .encrypted_cookies
             .as_deref()
@@ -395,6 +484,34 @@ impl PortalSessionManager {
         cookies
             .map(|cookies| self.client.connect(cookies))
             .transpose()
+    }
+}
+
+impl From<PhpSession> for PortalSession {
+    fn from(session: PhpSession) -> Self {
+        let user_info = session
+            .user_info
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect();
+        Self {
+            username: session.username,
+            user_info,
+            login_time: session.login_time,
+            last_activity: session.last_activity,
+            expires_at: session.expires_at,
+            upstream_checked_at: session.upstream_checked_at.unwrap_or(session.login_time),
+            is_active: session.is_active,
+            is_offline: session.offline,
+            encrypted_cookies: None,
+            encrypted_credentials: None,
+            upstream_revision: 0,
+            sandbox: None,
+            laravel_session_id: None,
+            php_cookies: Some(session.cookies),
+        }
     }
 }
 
