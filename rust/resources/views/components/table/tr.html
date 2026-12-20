@@ -1,0 +1,5 @@
+{# A body row (app.ui.tr): hover tint, no border under the last row. #}
+{% macro tr(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<tr {{ attrs.merge({"class": 'transition-colors hover:bg-surface/50 [&:last-child>td]:border-b-0'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</tr>
+{% endmacro %}

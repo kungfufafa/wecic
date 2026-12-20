@@ -1,0 +1,51 @@
+{% from "components/metric.html" import metric %}
+{% from "components/section.html" import section %}
+{% from "components/skeleton.html" import skeleton %}
+{% from "components/stat-strip.html" import stat_strip %}
+{% from "components/data/routes.html" import route_paths %}
+{# "Ringkasan studi": the KPI strip (IPK, SKS lulus, SKS semester ini,
+    Tagihan, Poin SKKM), one bordered box whose cells are split by 1px
+    dividers, filled by scripts/metrics. Two columns with Poin SKKM and its
+    progress bar across the row below lg, four from lg with Poin SKKM
+    across the second row, and one row of five from xl. The script writes
+    into [data-metric-value], [data-metric-note] and [data-metric-bar];
+    [data-metric-fit] marks a value that shrinks when it is long ("Rp
+    750.000" in a half-width cell). From lg the strip sits right under the
+    page header (arrange-columns), so its heading is only read there. #}
+{% set metricTiles = [{'key': 'ipk', 'label': 'IPK', 'href': url(route_paths['transcript.index']), 'bar': false}, {'key': 'sks_passed', 'label': 'SKS lulus', 'href': url(route_paths['transcript.index']), 'bar': true}, {'key': 'sks_current', 'label': 'SKS semester ini', 'href': url(route_paths['krs.index']), 'bar': false}, {'key': 'bills', 'label': 'Tagihan', 'href': url(route_paths['finance.index']), 'bar': false}] %}
+
+{% call section(title="Ringkasan studi", titleId="dashboard-metrics-title", headingClass="mb-3 lg:sr-only", attrs={"class": "min-w-0 xl:col-span-12", "data-dashboard-widget": "metrics"}) %}
+    {% call stat_strip(kpi=true, attrs={"class": "xl:grid-cols-5"}) %}
+        {% for tile in metricTiles %}
+            {% set metric_label %}{{ tile['label'] }}{% endset %}
+            {% set metric_value %}
+                    <span class="block break-words" data-metric-value data-metric-fit>
+                        {{ skeleton(as="span", attrs={"class": "block h-8 w-16"}) }}
+                    </span>
+                {% endset %}
+            {% set metric_note %}
+                    <span class="flex items-center gap-1.5" data-metric-note>Memuat…</span>
+                    {% if tile['bar'] %}
+                        <span class="block" data-metric-bar aria-hidden="true">
+                            <span class="flex h-1.5 w-full overflow-hidden rounded-full bg-surface"></span>
+                        </span>
+                    {% endif %}
+                {% endset %}
+            {{ metric(href=tile['href'], attrs={"data-dashboard-metric": tile['key'], "aria-busy": "true"}, label=metric_label, labelAttrs={"class": "whitespace-normal!"}, value=metric_value, note=metric_note, noteAttrs={"class": "flex flex-col gap-2"}) }}
+        {% endfor %}
+
+        {% set metric_label %}Poin SKKM{% endset %}
+        {% set metric_value %}
+                <span class="block break-words" data-metric-value>
+                    {{ skeleton(as="span", attrs={"class": "block h-8 w-28"}) }}
+                </span>
+            {% endset %}
+        {% set metric_note %}
+                <span class="flex shrink-0 items-center gap-1.5" data-metric-note>Memuat…</span>
+                <span class="block sm:flex-1 xl:flex-none" data-metric-bar aria-hidden="true">
+                    <span class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-surface"></span>
+                </span>
+            {% endset %}
+        {{ metric(href=url(route_paths['skkm.index']), attrs={"class": "col-span-2 lg:col-span-4 xl:col-span-1", "data-dashboard-metric": "skkm", "aria-busy": "true"}, label=metric_label, labelAttrs={"class": "whitespace-normal!"}, value=metric_value, note=metric_note, noteAttrs={"class": "flex flex-col gap-2 sm:flex-row-reverse sm:items-center sm:gap-4 xl:flex-col xl:items-stretch xl:gap-2"}) }}
+    {% endcall %}
+{% endcall %}

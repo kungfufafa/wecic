@@ -1,0 +1,5 @@
+{# The title of a card header (app.ui.cardTitle): an h2 unless `as` says otherwise. #}
+{% macro title(as='h2', slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<{{ as }} {{ attrs.merge({"class": 'text-sm font-semibold tracking-tight text-ink'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</{{ as }}>
+{% endmacro %}

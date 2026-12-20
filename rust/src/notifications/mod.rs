@@ -1,8 +1,10 @@
 mod actions;
 mod diff;
 mod expo;
+mod legacy_keys;
 mod metrics;
 mod payload;
+pub mod persistence;
 mod reminders;
 
 use std::collections::BTreeMap;

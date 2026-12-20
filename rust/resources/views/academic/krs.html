@@ -1,0 +1,67 @@
+{% extends "layouts/app.html" %}
+{% from "components/academic-menu.html" import academic_menu %}
+{% from "components/page-hero.html" import page_hero %}
+{% from "components/view-tab.html" import view_tab %}
+{% from "components/view-tabs.html" import view_tabs %}
+{% set route_name = "krs.index" %}
+
+{% block title %}KRS & Perwalian{% endblock %}
+{% block page_id %}krs-index{% endblock %}
+
+{% set activeTab = "riwayat" if tab|default("") == "riwayat" else "semester" %}
+{% set krsTabs = [("semester", "Semester ini"), ("riwayat", "Riwayat & DPA")] %}
+
+{# KRS & Perwalian: the hero with the academic tabs, then the "Semester
+    ini" and "Riwayat & DPA" tabs (segmented, under the hero), each a
+    partial in resources/views/academic/krs/widgets. The script is split
+    into parts in resources/views/academic/krs/scripts. #}
+{% block content %}
+    <style>
+        @media print {
+            [data-sync-alert],
+            [data-pull-indicator],
+            [data-operation-status] {
+                display: none !important;
+            }
+
+            [data-sticky-action] {
+                position: static !important;
+                border: 0 !important;
+            }
+        }
+    </style>
+
+    {% set page_hero_tabs %}{{ academic_menu(active="krs", underline=true) }}{% endset %}
+    {{ page_hero(title="Akademik", attrs={"class": "print:hidden"}, tabs=page_hero_tabs, tabsAttrs={"class": "lg:hidden"}) }}
+
+    <div class="hidden print:mb-4 print:block" id="krs-print-header"></div>
+
+    {% call view_tabs(as="div", attrs={"class": "mb-6 print:hidden", "role": "tablist", "aria-label": "Bagian halaman KRS"}) %}
+        {% for key, label in krsTabs %}
+            {% call view_tab(active=activeTab == key, attrs={"id": "krs-tab-" ~ key, "aria-controls": "krs-panel-" ~ key, "tabindex": ('0' if activeTab == key else '-1'), "data-krs-tab": key}) %}{{ label }}{% endcall %}
+        {% endfor %}
+    {% endcall %}
+
+    {% include "academic/krs/widgets/semester.html" %}
+
+    {% include "academic/krs/widgets/riwayat.html" %}
+{% endblock %}
+
+{# One DOMContentLoaded handler for the whole page: its parts share one
+    scope, so they are included in this order (setup first, load last). #}
+{% block scripts %}
+    <script>
+        document.addEventListener('DOMContentLoaded', async () => {
+            {% include "academic/krs/scripts/setup.html" %}
+            {% include "academic/krs/scripts/dpa-contact.html" %}
+            {% include "academic/krs/scripts/periods.html" %}
+            {% include "academic/krs/scripts/status.html" %}
+            {% include "academic/krs/scripts/schedule.html" %}
+            {% include "academic/krs/scripts/courses.html" %}
+            {% include "academic/krs/scripts/riwayat.html" %}
+            {% include "academic/krs/scripts/receive.html" %}
+            {% include "academic/krs/scripts/tabs.html" %}
+            {% include "academic/krs/scripts/load.html" %}
+        });
+    </script>
+{% endblock %}

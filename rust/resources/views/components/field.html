@@ -1,0 +1,20 @@
+{# A form field (app.ui.field): its label (`label`, for the control whose
+    id is `for`), the control in the slot, then an optional `hint` and
+    `error`. The hint's id is `{for}-hint` and the error's `{for}-error`
+    unless `hintId` / `errorId` say otherwise; point the control's
+    aria-describedby at them. #}
+{% macro field(label=none, for=none, hint=none, error=none, hintId=none, errorId=none, slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<div {{ attrs.merge({"class": 'flex flex-col gap-1.5'}) }}>
+    {% if (label is not none and (label|string|trim) != "") %}
+        <label {% if for %} for="{{ for }}" {% endif %} class="text-sm font-medium text-ink">{{ label }}</label>
+    {% endif %}
+    {{ caller() if caller is defined else slot|default("", true) }}
+    {% if (hint is not none and (hint|string|trim) != "") %}
+        <p class="text-xs leading-relaxed text-ink-subtle" {% if (hintId if hintId is defined and hintId is not none else ((for ~ '-hint' if for else none))) %} id="{{ (hintId if hintId is defined and hintId is not none else for ~ '-hint') }}" {% endif %}>{{ hint }}</p>
+    {% endif %}
+    {% if (error is not none and (error|string|trim) != "") %}
+        <p class="text-xs font-medium leading-relaxed text-danger" {% if (errorId if errorId is defined and errorId is not none else ((for ~ '-error' if for else none))) %} id="{{ (errorId if errorId is defined and errorId is not none else for ~ '-error') }}" {% endif %}>{{ error }}</p>
+    {% endif %}
+</div>
+{% endmacro %}

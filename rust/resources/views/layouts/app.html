@@ -1,0 +1,499 @@
+{% from "components/alert.html" import alert %}
+{% from "components/avatar.html" import avatar %}
+{% from "components/brand-logo.html" import brand_logo %}
+{% from "components/breadcrumb.html" import breadcrumb %}
+{% from "components/button.html" import button %}
+{% from "components/icon.html" import icon as draw_icon %}
+{% from "components/modal/index.html" import modal %}
+{% from "components/modal/backdrop.html" import backdrop as modal_backdrop %}
+{% from "components/modal/body.html" import body as modal_body %}
+{% from "components/modal/close.html" import close as modal_close %}
+{% from "components/modal/header.html" import header as modal_header %}
+{% from "components/modal/panel.html" import panel as modal_panel %}
+{% from "components/modal/title.html" import title as modal_title %}
+{% from "components/nav/bottom-item.html" import bottom_item as nav_bottom_item %}
+{% from "components/nav/rail-item.html" import rail_item as nav_rail_item %}
+{% from "components/nav/sidebar-subitem.html" import sidebar_subitem as nav_sidebar_subitem %}
+{% from "components/sync-strip.html" import sync_strip %}
+{% from "components/toast-host.html" import toast_host %}
+{% from "components/data/icons.html" import iconPaths %}
+{% from "components/data/routes.html" import route_paths %}
+{# Request controllers supply campus_base, session_id, refreshable_datasets,
+   and the opaque cache_owner. route_name is the page's Laravel route key. #}
+{% set route_name = route_name|default("") %}
+{% set route_group = route_name|split(".")|first if "." in route_name else "" %}
+{% set isClassSection = route_group in ["class", "exam"] or route_name == "meeting.show" %}
+{% set isAcademicSection = route_group in ["krs", "grades", "transcript"] %}
+{% set isFinanceSection = route_group == "finance" %}
+{% set isNotebookSection = route_group == "notebook" %}
+{% set isMoreHubSection = route_group in ["skkm", "announcement", "thesis", "library", "archive"] or route_name == "more" %}
+{% set isMoreSection = isMoreHubSection or isNotebookSection or route_name == "profile" or route_group == "password" %}
+{% set isSettingsSection = route_name == "profile" or route_group in ["password", "notifications", "account"] %}
+{% if isClassSection %}
+    {% set activeRailContext = "kuliah" %}
+{% elif isAcademicSection %}
+    {% set activeRailContext = "akademik" %}
+{% elif isFinanceSection %}
+    {% set activeRailContext = "keuangan" %}
+{% elif isNotebookSection %}
+    {% set activeRailContext = "notebook" %}
+{% elif isMoreHubSection %}
+    {% set activeRailContext = "more" %}
+{% elif isSettingsSection %}
+    {% set activeRailContext = "settings" %}
+{% else %}
+    {% set activeRailContext = "beranda" %}
+{% endif %}
+{% set hasSidebarTrail = activeRailContext in ["kuliah", "akademik", "notebook", "more", "settings"] %}
+{% set sidebarContextTitle = {
+    "kuliah": "Kuliah", "akademik": "Akademik", "notebook": "Notebook",
+    "more": "Lainnya", "settings": "Pengaturan"
+}[activeRailContext]|default("WeCIC") %}
+{% set isPortalOffline = session("campus_offline") == true %}
+{% set offline_reconnect = session("campus_offline_reconnect") %}
+{% set reconnect_messages = {
+    "notify": "Sesi ini tidak menyimpan password, jadi tidak tersambung otomatis. WeCIC memberi tahu begitu portal kampus bisa diakses; setelah itu keluar lalu masuk lagi.",
+    "portal_back": "Portal kampus sudah bisa diakses lagi. Keluar lalu masuk lagi untuk menyambungkan sesi.",
+    "manual": "Keluar lalu masuk lagi saat portal kampus sudah bisa diakses.",
+    "auto": "WeCIC menyambung lagi otomatis begitu portal kampus bisa diakses."
+} %}
+{% set hideStatusStrip = hide_status_strip|default(false) %}
+{% set hideSyncRefresh = hide_sync_refresh|default(false) %}
+{% macro mobile_icon(name) -%}
+    <svg xmlns="http://www.w3.org/2000/svg" class="size-[18px] shrink-0" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ iconPaths[name]|safe }}</svg>
+{%- endmacro %}
+{% set mobileNavigation = {
+    "start": [
+        {"href": url(route_paths["dashboard"]), "label": "Beranda", "icon": mobile_icon("home"), "badge": "beranda", "active": route_name == "dashboard"},
+        {"href": url(route_paths["class.index"]), "label": "Kuliah", "icon": mobile_icon("class"), "badge": "kuliah", "active": isClassSection}
+    ],
+    "end": [
+        {"href": url(route_paths["krs.index"]), "label": "Akademik", "icon": mobile_icon("academic"), "badge": "akademik", "active": isAcademicSection},
+        {"href": url(route_paths["more"]), "label": "Lainnya", "icon": mobile_icon("more"), "badge": "lainnya", "active": isFinanceSection or isMoreSection}
+    ]
+} %}
+<!DOCTYPE html>
+<html lang="id" data-campus-base="{{ campus_base }}" data-session-id="{{ session_id|default("") }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <title>{% block title %}{{ app_name }}{% endblock %}</title>
+    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="WeCIC">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+    <link rel="preconnect" href="https://fonts.bunny.net">
+    <link href="https://fonts.bunny.net/css?family=inter:400,500,600|jetbrains-mono:400,500,600&display=swap" rel="stylesheet">
+    <script>
+        (() => {
+            let theme = 'light';
+
+            try {
+                const storedTheme = localStorage.getItem('mycic-theme');
+
+                theme = storedTheme === 'dark' || storedTheme === 'light'
+                    ? storedTheme
+                    : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+                if (localStorage.getItem('mycic-sidebar-collapsed') === '1') {
+                    document.documentElement.dataset.sidebarCollapsed = '1';
+                }
+            } catch (error) {
+            }
+
+            document.documentElement.dataset.theme = theme;
+
+            if (theme === 'dark') {
+                document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#111113');
+            }
+        })();
+    </script>
+    {{ vite(['resources/css/app.css', 'resources/js/app.js']) }}
+</head>
+<body data-auth="{% block auth_mode %}required{% endblock %}" data-page="{% block page_id %}app{% endblock %}" data-refreshable-datasets="{{ refreshable_datasets|default([])|join(",") }}" data-portal-offline="{{ ('1' if isPortalOffline else '0') }}" data-portal-offline-reconnect="{{ offline_reconnect or "" }}" data-cache-owner="{{ cache_owner|default("") }}">
+    {{ toast_host() }}
+    {# Live regions exist from page load so toasts are announced (app.announce). #}
+    <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-live-polite></div>
+    <div class="sr-only" aria-live="assertive" aria-atomic="true" data-live-assertive></div>
+
+    {% call modal(attrs={"data-qr-scanner-modal": true}) %}
+        {{ modal_backdrop(attrs={"data-qr-scanner-backdrop": true}) }}
+        {% call modal_panel(attrs={"role": "dialog", "aria-modal": "true", "aria-labelledby": "qr-scanner-title", "tabindex": "-1", "data-qr-scanner-panel": true}) %}
+            {% call modal_header() %}
+                <div>
+                    <div class="text-xs font-medium text-ink-subtle">Absensi</div>
+                    {% call modal_title(attrs={"id": "qr-scanner-title"}) %}Scan kode QR{% endcall %}
+                </div>
+                {{ modal_close(attrs={"data-qr-scanner-close": true}) }}
+            {% endcall %}
+            {% call modal_body() %}
+                <div class="relative mb-3 aspect-square overflow-hidden rounded-lg border border-border bg-surface">
+                    <video class="size-full object-cover" data-qr-scanner-video playsinline autoplay muted></video>
+                </div>
+                {% call alert(tone="info", attrs={"data-qr-scanner-status": true, "role": "alert"}) %}Arahkan kamera ke QR absensi untuk mengambil 8 karakter pertama kode.{% endcall %}
+            {% endcall %}
+        {% endcall %}
+    {% endcall %}
+
+    {# The signed-in shell. From lg up: a two-tier Devin-style sidebar (far-left
+        activity rail + collapsible contextual sidebar) on the canvas and the page
+        in an inset panel, its top bar holding the breadcrumb, sync status, bell
+        and theme toggle. Below lg: the same top bar with the logo and avatar,
+        and the bottom navigation. The document scrolls (pull to refresh reads
+        window.scrollY); [data-app-shell] leaves room for the bottom navigation. #}
+    <div {{ attributes({"class": ['min-h-dvh max-lg:pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] print:p-0', {'lg:ps-72': hasSidebarTrail}, {'lg:ps-12': not hasSidebarTrail}]}) }} data-app-shell data-has-trail="{{ ('1' if hasSidebarTrail else '0') }}">
+        <aside class="fixed inset-y-0 start-0 z-[45] hidden lg:flex print:hidden">
+            {# Primary Activity Rail (48px) #}
+            <div class="flex w-12 shrink-0 flex-col items-center justify-between border-e border-border-light bg-canvas py-2.5 dark:border-transparent" data-activity-rail>
+                <nav class="flex flex-col items-center gap-1" aria-label="Navigasi utama">
+                    <a
+                        href="{{ url(route_paths['dashboard']) }}"
+                        class="group relative flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-black/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-[current=page]:bg-black/[0.08] aria-[current=page]:text-ink data-[rail-selected=true]:bg-black/[0.08] data-[rail-selected=true]:text-ink dark:hover:bg-white/5 dark:aria-[current=page]:bg-surface dark:data-[rail-selected=true]:bg-surface"
+                        aria-label="WeCIC, beranda"
+                        title="Beranda"
+                        data-rail-slot="beranda"
+                        data-nav-slot="beranda"
+                        {% if (route_name == 'dashboard') %} aria-current="page" {% endif %}
+                    >
+                        {{ brand_logo(attrs={"class": "sr-only"}) }}
+                        {{ draw_icon(name="home") }}
+                    </a>
+
+                    {{ nav_rail_item(href=url(route_paths['class.index']), label="Kuliah", icon="class", railSlot="kuliah", navSlot="kuliah", badge="kuliah", active=isClassSection, attrs={"data-rail-has-trail": "1"}) }}
+                    {{ nav_rail_item(href=url(route_paths['krs.index']), label="Akademik", icon="academic", railSlot="akademik", navSlot="akademik", badge="akademik", active=isAcademicSection, attrs={"data-rail-has-trail": "1"}) }}
+                    {{ nav_rail_item(href=url(route_paths['finance.index']), label="Keuangan", icon="finance", railSlot="keuangan", navSlot="keuangan", badge="keuangan", active=isFinanceSection) }}
+                    {{ nav_rail_item(href=url(route_paths['notebook.index']), label="Notebook", icon="notebook", railSlot="notebook", navSlot="notebook", badge="notebook", active=isNotebookSection, attrs={"data-rail-has-trail": "1"}) }}
+                    {{ nav_rail_item(href=url(route_paths['more']), label="Lainnya", icon="dots", railSlot="more", navSlot="more", badge="lainnya-desktop", active=isMoreHubSection, attrs={"data-rail-has-trail": "1"}) }}
+                </nav>
+
+                <div class="flex flex-col items-center gap-1">
+                    {{ nav_rail_item(href=url(route_paths['more']) ~ '#panduan', label="Panduan & Bantuan", icon="help", railSlot="help", attrs={"data-rail-has-trail": "1"}) }}
+                    {{ nav_rail_item(href=url(route_paths['profile']), label="Pengaturan", icon="settings", railSlot="settings", active=isSettingsSection, attrs={"data-rail-has-trail": "1"}) }}
+                    <button
+                        type="button"
+                        class="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-black/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand dark:hover:bg-white/5"
+                        data-sidebar-toggle
+                        aria-label="{{ ('Ciutkan sidebar' if hasSidebarTrail else 'Perluas sidebar') }}"
+                        aria-expanded="{{ ('true' if hasSidebarTrail else 'false') }}"
+                        title="{{ ('Ciutkan sidebar' if hasSidebarTrail else 'Perluas sidebar') }}"
+                    >
+                        {{ draw_icon(name="sidebar-toggle") }}
+                    </button>
+                </div>
+            </div>
+
+            {# Contextual Trail Secondary Sidebar (240px; hidden by default on Beranda and Keuangan) #}
+            <div {{ attributes({"class": ['w-60 min-w-0 flex-col bg-canvas', {'flex': hasSidebarTrail}, {'hidden': not hasSidebarTrail}]}) }} data-sidebar-panel data-sidebar-active-context="{{ activeRailContext }}" data-sidebar-has-trail="{{ ('1' if hasSidebarTrail else '0') }}">
+                <div class="flex h-11 shrink-0 items-center justify-between gap-2 px-3.5">
+                    <span class="truncate text-[13px] font-semibold tracking-tight text-ink" data-sidebar-context-title>{{ sidebarContextTitle }}</span>
+
+                    <div class="relative" data-dropdown>
+                        <button
+                            type="button"
+                            class="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-ink-subtle transition-colors hover:bg-black/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand dark:hover:bg-white/5"
+                            data-dropdown-trigger
+                            aria-expanded="false"
+                            aria-haspopup="true"
+                            aria-label="Pintasan cepat"
+                        >
+                            {{ draw_icon(name="dots", size="sm") }}
+                        </button>
+                        <div class="absolute end-0 top-full z-50 mt-2 min-w-52 rounded-xl border border-border bg-panel p-1.5 shadow-float hidden" data-dropdown-panel role="menu">
+                            <p class="px-2.5 py-1.5 text-xs font-medium text-ink-subtle">Pintasan</p>
+                            <a href="{{ url(route_paths['more']) }}" class="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-start text-sm text-ink-muted transition-colors hover:bg-surface hover:text-ink focus-visible:bg-surface focus-visible:text-ink focus-visible:outline-none sm:min-h-9" role="menuitem">{{ draw_icon(name="more", size="sm", attrs={"class": "text-ink-subtle"}) }}Semua menu</a>
+                            <a href="{{ url(route_paths['more']) }}#panduan" class="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-start text-sm text-ink-muted transition-colors hover:bg-surface hover:text-ink focus-visible:bg-surface focus-visible:text-ink focus-visible:outline-none sm:min-h-9" role="menuitem">{{ draw_icon(name="help", size="sm", attrs={"class": "text-ink-subtle"}) }}Panduan</a>
+                            <a href="{{ campus_base }}" target="_blank" rel="noopener noreferrer" class="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-start text-sm text-ink-muted transition-colors hover:bg-surface hover:text-ink focus-visible:bg-surface focus-visible:text-ink focus-visible:outline-none sm:min-h-9" role="menuitem">{{ draw_icon(name="external-link", size="sm", attrs={"class": "text-ink-subtle"}) }}Portal kampus</a>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="px-3 pb-2 pt-1">
+                    <div class="relative flex items-center">
+                        <span class="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-ink-subtle">
+                            {{ draw_icon(name="search", attrs={"class": "size-3.5!", "width": "14", "height": "14"}) }}
+                        </span>
+                        <input
+                            type="search"
+                            class="h-8 w-full min-w-0 rounded-lg border border-border bg-panel pe-7 ps-8 text-xs text-ink transition-[color,box-shadow,border-color,background-color] placeholder:text-ink-subtle focus-visible:border-brand focus-visible:bg-panel focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20 dark:border-border/80 dark:bg-surface/60 dark:focus-visible:bg-surface"
+                            placeholder="Cari menu..."
+                            aria-label="Cari menu navigasi"
+                            autocomplete="off"
+                            data-sidebar-search
+                        >
+                        <kbd class="pointer-events-none absolute end-1.5 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-panel/80 px-1 font-mono text-[10px] font-medium text-ink-subtle dark:bg-surface" aria-hidden="true" data-sidebar-search-kbd>/</kbd>
+                    </div>
+                </div>
+
+                <div class="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3 pt-0.5">
+                    <nav {{ attributes({"class": ['flex-col gap-0.5', {'flex': activeRailContext == 'kuliah'}, {'hidden': activeRailContext != 'kuliah'}]}) }} aria-label="Menu Kuliah" data-sidebar-trail="kuliah">
+                        {{ nav_sidebar_subitem(href=url(route_paths['class.index']), label="Jadwal & Kelas", icon="calendar", subSlot="class", active=(route_group == 'class' or route_name == 'meeting.show')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['exam.index']), label="Ujian", icon="exam", subSlot="exam", badge="exam", active=(route_group == 'exam')) }}
+                    </nav>
+
+                    <nav {{ attributes({"class": ['flex-col gap-0.5', {'flex': activeRailContext == 'akademik'}, {'hidden': activeRailContext != 'akademik'}]}) }} aria-label="Menu Akademik" data-sidebar-trail="akademik">
+                        {{ nav_sidebar_subitem(href=url(route_paths['krs.index']), label="KRS & Perwalian", icon="list-check", subSlot="krs", badge="krs", active=(route_group == 'krs')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['grades.index']), label="Nilai", icon="chart", subSlot="grades", badge="grades", active=(route_group == 'grades')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['transcript.index']), label="Transkrip", icon="file", subSlot="transcript", badge="transcript", active=(route_group == 'transcript')) }}
+                    </nav>
+
+                    <nav {{ attributes({"class": ['flex-col gap-0.5', {'flex': activeRailContext == 'notebook'}, {'hidden': activeRailContext != 'notebook'}]}) }} aria-label="Menu Notebook" data-sidebar-trail="notebook">
+                        {{ nav_sidebar_subitem(href=url(route_paths['notebook.index']), label="Notebook", icon="notebook", subSlot="notebook", active=(route_group == 'notebook') and not (route_name == 'notebook.ai-settings')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['notebook.ai-settings']), label="Pengaturan AI", icon="settings", subSlot="notebook-ai-settings", active=(route_name == 'notebook.ai-settings')) }}
+                    </nav>
+
+                    <nav {{ attributes({"class": ['flex-col gap-0.5', {'flex': activeRailContext == 'more'}, {'hidden': activeRailContext != 'more'}]}) }} aria-label="Menu Lainnya" data-sidebar-trail="more">
+                        {{ nav_sidebar_subitem(href=url(route_paths['skkm.index']), label="SKKM", icon="skkm", subSlot="skkm", badge="skkm", active=(route_group == 'skkm')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['thesis.index']), label="Skripsi", icon="thesis", subSlot="thesis", active=(route_group == 'thesis')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['library.index']), label="Perpustakaan", icon="library", subSlot="library", active=(route_group == 'library')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['announcement.index']), label="Pengumuman", icon="announcement", subSlot="announcement", badge="announcement", active=(route_group == 'announcement')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['archive.index']), label="Arsip", icon="archive", subSlot="archive", active=(route_group == 'archive')) }}
+                        {{ nav_sidebar_subitem(href=url(route_paths['more']), label="Semua menu", icon="more", subSlot="more", active=(route_name == 'more')) }}
+                    </nav>
+
+                    {# Contextual Settings navigation when settings / account pages are active #}
+                    <nav {{ attributes({"class": ['flex-col gap-0.5', {'flex': activeRailContext == 'settings'}, {'hidden': activeRailContext != 'settings'}]}) }} aria-label="Navigasi pengaturan" data-sidebar-trail="settings" data-sidebar-context-nav="settings">
+                        <div class="flex flex-col gap-0.5" role="group" aria-labelledby="settings-account-label">
+                            <p class="px-2.5 pb-1 pt-1 text-[11px] font-medium tracking-wide text-ink-subtle" id="settings-account-label">Akun &amp; Preferensi</p>
+                            {{ nav_sidebar_subitem(href=url(route_paths['profile']), label="Profil", icon="user", subSlot="profile", active=(route_name == 'profile')) }}
+                            {{ nav_sidebar_subitem(href=url(route_paths['password.edit']), label="Ubah password", icon="lock", subSlot="password", active=(route_group == 'password')) }}
+                            {{ nav_sidebar_subitem(href=url(route_paths['notifications.index']), label="Notifikasi", icon="bell", subSlot="notifications", active=(route_group == 'notifications')) }}
+                        </div>
+
+                        <div class="flex flex-col gap-0.5" role="group" aria-labelledby="settings-privacy-label">
+                            <p class="px-2.5 pb-1 pt-3.5 text-[11px] font-medium tracking-wide text-ink-subtle" id="settings-privacy-label">Privasi &amp; Data</p>
+                            {{ nav_sidebar_subitem(href=url(route_paths['account.delete']), label="Hapus akun", icon="alert", subSlot="account-delete", active=(route_group == 'account')) }}
+                        </div>
+                    </nav>
+
+                    <p class="px-2.5 py-4 text-center text-xs text-ink-subtle hidden" data-sidebar-search-empty>Menu tidak ditemukan.</p>
+                </div>
+
+                <div class="shrink-0 px-2.5 py-2">
+                    <div class="relative" data-account-menu>
+                        <button
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-expanded:bg-black/5 dark:hover:bg-white/5 dark:aria-expanded:bg-white/5"
+                            data-account-menu-trigger
+                            aria-expanded="false"
+                            aria-haspopup="true"
+                            aria-label="Menu akun"
+                        >
+                            {% call avatar(attrs={"class": "size-5! rounded-md! text-[11px]!", "data-user-avatar": true}) %}M{% endcall %}
+                            <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink" data-user-name>Mahasiswa</span>
+                            <span class="sr-only" data-user-identity>Portal kampus</span>
+                            <svg xmlns="http://www.w3.org/2000/svg" class="size-3.5 shrink-0 text-ink-subtle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6l6 -6" /></svg>
+                        </button>
+                        <div class="absolute inset-x-0 bottom-full z-50 mb-1.5 min-w-56 rounded-lg border border-border bg-panel p-1.5 shadow-float hidden" data-account-menu-panel role="menu">
+                            <div class="flex items-center gap-3 px-2.5 pb-2.5 pt-2">
+                                {% call avatar(attrs={"class": "size-9! rounded! text-sm! font-semibold! ring-0!", "data-user-avatar": true}) %}M{% endcall %}
+                                <div class="min-w-0 flex-1">
+                                    <span class="block truncate text-sm font-medium leading-tight text-ink" data-user-name>Mahasiswa</span>
+                                    <span class="mt-0.5 block truncate text-xs text-ink-subtle tabular-nums" data-user-identity>Portal kampus</span>
+                                </div>
+                            </div>
+                            <div class="mb-1.5 flex flex-wrap items-center gap-1.5 px-2.5 pb-1">
+                                <a
+                                    href="{{ url(route_paths['profile']) }}"
+                                    class="relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-panel px-2.5 text-xs font-medium text-ink shadow-2xs transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 aria-[current=page]:border-brand/40 aria-[current=page]:bg-surface-tint aria-[current=page]:text-brand-text"
+                                    role="menuitem"
+                                    {% if (route_name == 'profile') %} aria-current="page" {% endif %}
+                                >
+                                    <span>Profil</span>
+                                    <span class="ms-auto h-4 min-w-4 shrink-0 rounded-full bg-danger px-1 text-center text-[10px] font-medium leading-4 text-white tabular-nums data-[tone=brand]:bg-brand data-[tone=info]:bg-brand data-[tone=warning]:bg-warning data-[tone=warning]:text-amber-950 data-[variant=dot]:h-2 data-[variant=dot]:min-w-2 data-[variant=dot]:px-0 hidden" data-nav-badge="profile"></span>
+                                </a>
+                                <a
+                                    href="{{ url(route_paths['password.edit']) }}"
+                                    class="relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-panel px-2.5 text-xs font-medium text-ink shadow-2xs transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 aria-[current=page]:border-brand/40 aria-[current=page]:bg-surface-tint aria-[current=page]:text-brand-text"
+                                    role="menuitem"
+                                    {% if (route_group == 'password') %} aria-current="page" {% endif %}
+                                >
+                                    <span>Ubah password</span>
+                                    <span class="ms-auto h-4 min-w-4 shrink-0 rounded-full bg-danger px-1 text-center text-[10px] font-medium leading-4 text-white tabular-nums data-[tone=brand]:bg-brand data-[tone=info]:bg-brand data-[tone=warning]:bg-warning data-[tone=warning]:text-amber-950 data-[variant=dot]:h-2 data-[variant=dot]:min-w-2 data-[variant=dot]:px-0 hidden" data-nav-badge="password"></span>
+                                </a>
+                            </div>
+                            <a href="{{ url(route_paths['notifications.index']) }}" class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-2 text-start text-[13px] font-normal text-ink transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none sm:min-h-8" role="menuitem">
+                                <span class="min-w-0 flex-1">Notifikasi</span>
+                                {{ draw_icon(name="chevron-right", size="sm", attrs={"class": "text-ink-subtle"}) }}
+                            </a>
+                            <a href="{{ url(route_paths['notebook.ai-settings']) }}" class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-2 text-start text-[13px] font-normal text-ink transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none sm:min-h-8" role="menuitem">
+                                <span class="min-w-0 flex-1">Pengaturan AI</span>
+                                {{ draw_icon(name="chevron-right", size="sm", attrs={"class": "text-ink-subtle"}) }}
+                            </a>
+                            <div class="-mx-1.5 my-1 h-px bg-border-light" role="separator"></div>
+                            <button type="button" class="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded px-2.5 py-2 text-start text-[13px] font-normal text-ink transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none sm:min-h-8" data-logout role="menuitem">Keluar</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <div class="lg:py-2 lg:pe-2 lg:ps-0 print:p-0">
+            <div class="flex min-h-dvh flex-col bg-panel lg:min-h-[calc(100dvh-1rem)] lg:rounded-xl lg:border lg:border-border lg:shadow-xs dark:lg:shadow-none print:min-h-0 print:rounded-none print:border-0 print:shadow-none">
+                <header class="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-3 border-b border-border bg-panel px-4 md:px-6 lg:-mx-px lg:-mt-px lg:top-2 lg:h-11 lg:rounded-t-xl lg:border lg:border-border lg:px-6 lg:shadow-[0_-0.5rem_0_0.5rem_var(--color-canvas)] print:hidden">
+                    <a href="{{ url(route_paths['dashboard']) }}" class="inline-flex shrink-0 items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand lg:hidden" aria-label="Beranda">
+                        {{ brand_logo(attrs={"class": "h-7"}) }}
+                    </a>
+
+                    {# From lg up: where the page sits (pages may set @section('breadcrumb')), then the sync status beside the bell. #}
+                    <div class="hidden min-w-0 flex-1 items-center lg:flex" data-top-bar-crumbs>
+                        {% block breadcrumb %}{{ breadcrumb(items=breadcrumb_items|default(none), size="md", routeName=route_name) }}{% endblock %}
+                    </div>
+
+                    {% if not hideStatusStrip %}
+                        <div class="hidden min-w-0 max-w-md shrink lg:block">
+                            {{ sync_strip(refresh=not hideSyncRefresh) }}
+                        </div>
+                    {% endif %}
+
+                    <div class="ms-auto flex shrink-0 items-center gap-1 lg:ms-0">
+                        <a
+                            href="{{ url(route_paths['notifications.index']) }}"
+                            class="inline-flex size-9 shrink-0 cursor-pointer select-none items-center justify-center rounded-lg text-ink-muted ring-offset-panel transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 relative aria-[current=page]:bg-surface aria-[current=page]:text-ink"
+                            data-notification-bell
+                            {% if (route_group == 'notifications') %} aria-current="page" {% endif %}
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" class="size-[18px]" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6" />
+                                <path d="M9 17v1a3 3 0 0 0 6 0v-1" />
+                            </svg>
+                            <span class="sr-only">Notifikasi</span>
+                            <span class="pointer-events-none absolute end-0.5 top-0.5 h-4 min-w-4 rounded-full bg-danger px-1 text-center text-[11px] font-medium leading-4 text-white tabular-nums ring-2 ring-panel data-[tone=brand]:bg-brand data-[tone=info]:bg-brand data-[tone=warning]:bg-warning data-[tone=warning]:text-amber-950 data-[variant=dot]:h-2.5 data-[variant=dot]:min-w-2.5 data-[variant=dot]:px-0 hidden" data-nav-badge="notifications"></span>
+                        </a>
+
+                        {% call button(variant="icon", attrs={"data-theme-toggle": true, "aria-pressed": "false", "aria-label": "Ganti tema"}) %}
+                            <svg xmlns="http://www.w3.org/2000/svg" class="size-[18px] dark:hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+                            </svg>
+                            <svg xmlns="http://www.w3.org/2000/svg" class="hidden size-[18px] dark:block" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" />
+                                <path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7" />
+                            </svg>
+                        {% endcall %}
+
+                        {# Below lg the sidebar is hidden, so the top bar's avatar opens its own copy of the account menu. #}
+                        <div class="relative ms-1 shrink-0 lg:hidden" data-account-menu>
+                            <button
+                                type="button"
+                                class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand sm:min-h-9 sm:min-w-9"
+                                data-account-menu-trigger
+                                aria-expanded="false"
+                                aria-haspopup="true"
+                                aria-label="Menu akun"
+                            >
+                                {% call avatar(attrs={"data-user-avatar": true}) %}M{% endcall %}
+                            </button>
+                            <div class="absolute end-0 top-full z-50 mt-2 min-w-60 rounded-lg border border-border bg-panel p-1.5 shadow-float hidden" data-account-menu-panel role="menu">
+                                <div class="flex items-center gap-3 px-2.5 pb-2.5 pt-2">
+                                    {% call avatar(attrs={"class": "size-9! rounded! text-sm! font-semibold! ring-0!", "data-user-avatar": true}) %}M{% endcall %}
+                                    <div class="min-w-0 flex-1">
+                                        <span class="block truncate text-sm font-medium leading-tight text-ink" data-user-name>Mahasiswa</span>
+                                        <span class="mt-0.5 block truncate text-xs text-ink-subtle tabular-nums" data-user-identity>Portal kampus</span>
+                                    </div>
+                                </div>
+                                <div class="mb-1.5 flex flex-wrap items-center gap-1.5 px-2.5 pb-1">
+                                    <a
+                                        href="{{ url(route_paths['profile']) }}"
+                                        class="relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-panel px-2.5 text-xs font-medium text-ink shadow-2xs transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 aria-[current=page]:border-brand/40 aria-[current=page]:bg-surface-tint aria-[current=page]:text-brand-text"
+                                        role="menuitem"
+                                        {% if (route_name == 'profile') %} aria-current="page" {% endif %}
+                                    >
+                                        <span>Profil</span>
+                                        <span class="ms-auto h-4 min-w-4 shrink-0 rounded-full bg-danger px-1 text-center text-[10px] font-medium leading-4 text-white tabular-nums data-[tone=brand]:bg-brand data-[tone=info]:bg-brand data-[tone=warning]:bg-warning data-[tone=warning]:text-amber-950 data-[variant=dot]:h-2 data-[variant=dot]:min-w-2 data-[variant=dot]:px-0 hidden" data-nav-badge="profile"></span>
+                                    </a>
+                                    <a
+                                        href="{{ url(route_paths['password.edit']) }}"
+                                        class="relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-panel px-2.5 text-xs font-medium text-ink shadow-2xs transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 aria-[current=page]:border-brand/40 aria-[current=page]:bg-surface-tint aria-[current=page]:text-brand-text"
+                                        role="menuitem"
+                                        {% if (route_group == 'password') %} aria-current="page" {% endif %}
+                                    >
+                                        <span>Ubah password</span>
+                                        <span class="ms-auto h-4 min-w-4 shrink-0 rounded-full bg-danger px-1 text-center text-[10px] font-medium leading-4 text-white tabular-nums data-[tone=brand]:bg-brand data-[tone=info]:bg-brand data-[tone=warning]:bg-warning data-[tone=warning]:text-amber-950 data-[variant=dot]:h-2 data-[variant=dot]:min-w-2 data-[variant=dot]:px-0 hidden" data-nav-badge="password"></span>
+                                    </a>
+                                </div>
+                                <a href="{{ url(route_paths['notifications.index']) }}" class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-2 text-start text-[13px] font-normal text-ink transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none sm:min-h-8" role="menuitem">
+                                    <span class="min-w-0 flex-1">Notifikasi</span>
+                                    {{ draw_icon(name="chevron-right", size="sm", attrs={"class": "text-ink-subtle"}) }}
+                                </a>
+                                <a href="{{ url(route_paths['notebook.ai-settings']) }}" class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-2 text-start text-[13px] font-normal text-ink transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none sm:min-h-8" role="menuitem">
+                                    <span class="min-w-0 flex-1">Pengaturan AI</span>
+                                    {{ draw_icon(name="chevron-right", size="sm", attrs={"class": "text-ink-subtle"}) }}
+                                </a>
+                                <div class="-mx-1.5 my-1 h-px bg-border-light" role="separator"></div>
+                                <button type="button" class="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded px-2.5 py-2 text-start text-[13px] font-normal text-ink transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none sm:min-h-8" data-logout role="menuitem">Keluar</button>
+                            </div>
+                        </div>
+                    </div>
+                </header>
+
+                {# overflow-x-clip keeps anything too wide from scrolling the page sideways (it is no scroll container, so sticky asides still stick). #}
+                <main class="flex-1 overflow-x-clip">
+                    <div class="mx-auto w-full max-w-6xl px-4 py-6 md:px-6 lg:px-8 lg:py-8">
+                        <div class="rounded-lg border border-border bg-panel px-4 py-3 text-sm text-ink-muted text-center mb-3 hidden" data-pull-indicator aria-hidden="true">
+                            <span class="flex items-center justify-center gap-2">
+                                <span class="block size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent hidden" data-pull-spinner aria-hidden="true"></span>
+                                <span data-pull-copy>Tarik untuk memperbarui</span>
+                            </span>
+                        </div>
+
+                        {% if not hideStatusStrip %}
+                            <div class="mb-4 border-b border-border-light pb-2 lg:hidden print:hidden">
+                                {{ sync_strip(refresh=not hideSyncRefresh) }}
+                            </div>
+                        {% endif %}
+
+                        <div data-operation-status class="mb-4 empty:mb-0"></div>
+
+                        {% if isPortalOffline %}
+                            {% call alert(tone="warning", attrs={"class": "mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden", "role": "status", "data-portal-offline-banner": true}) %}
+                                <span class="min-w-0">
+                                    <span class="block font-medium">Mode offline</span>
+                                    <span class="block text-sm">Portal kampus sedang offline. Data dari arsip WeCIC; absen &amp; upload masuk antrean dan belum terkirim ke portal. <span data-portal-offline-reconnect-text>{{ reconnect_messages[offline_reconnect]|default(reconnect_messages.auto) }}</span></span>
+                                </span>
+                                {% call button(variant="secondary", size="sm", attrs={"data-logout": ""}) %}Masuk ulang{% endcall %}
+                            {% endcall %}
+                        {% endif %}
+
+                        {% block content %}{% endblock %}
+                    </div>
+                </main>
+
+                <div class="pointer-events-none sticky bottom-2 z-40 -mx-px -mb-px -mt-[11px] hidden h-3 shrink-0 rounded-b-xl border-x border-b border-border shadow-[0_0.5rem_0_0.5rem_var(--color-canvas)] lg:block print:hidden" aria-hidden="true" data-shell-bottom-cap></div>
+            </div>
+        </div>
+
+        <nav class="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-panel/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur lg:hidden print:hidden" aria-label="Navigasi mobile">
+            <div class="mx-auto flex max-w-lg items-center px-2 py-1.5">
+                {% for item in mobileNavigation['start'] %}
+                    {{ nav_bottom_item(href=item['href'], label=item['label'], icon=item['icon'], badge=item['badge'], active=item['active']) }}
+                {% endfor %}
+
+                <div class="flex flex-1 flex-col items-center gap-1 px-1 py-1" data-nav-slot="absen">
+                    <button type="button" class="flex h-8 w-11 cursor-pointer items-center justify-center rounded-lg bg-brand text-brand-ink shadow-xs transition-colors hover:bg-brand-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand active:bg-brand-pressed" data-qr-quick aria-label="Scan QR absensi">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="size-5" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M4 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" /><path d="M7 7l0 .01" /><path d="M14 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" /><path d="M7 7l0 .01" /><path d="M4 14m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" /><path d="M17 7l0 .01" /><path d="M14 14l3 0" /><path d="M20 14l0 .01" /><path d="M14 14l0 3" /><path d="M14 20l3 0" /><path d="M17 17l3 0" /><path d="M20 17l0 3" /></svg>
+                    </button>
+                    <span class="text-[11px] font-medium text-ink-muted">Absen</span>
+                </div>
+
+                {% for item in mobileNavigation['end'] %}
+                    {{ nav_bottom_item(href=item['href'], label=item['label'], icon=item['icon'], badge=item['badge'], active=item['active']) }}
+                {% endfor %}
+            </div>
+        </nav>
+    </div>
+
+    {% block scripts %}{% endblock %}
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('/sw.js').catch(() => {});
+            });
+        }
+    </script>
+</body>
+</html>

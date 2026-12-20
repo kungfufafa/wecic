@@ -1,0 +1,5 @@
+{# A form label (app.ui.label). #}
+{% macro label(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<label {{ attrs.merge({"class": 'text-sm font-medium text-ink'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</label>
+{% endmacro %}
