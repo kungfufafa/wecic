@@ -60,20 +60,47 @@ fn test_client_with_env<'a>(
 }
 
 #[laravel::test(app = portal_app)]
-fn php_cache_prefix_defaults_to_the_application_slug(_app: Application) {
-    let prefix = |app_name, store| {
-        let env: Env = [("APP_NAME", app_name), ("PORTAL_PHP_CACHE_STORE", store)]
-            .into_iter()
-            .collect();
+fn php_cache_prefixes_use_only_php_namespace_settings(_app: Application) {
+    let prefix = |store, php_name, overrides: &[(&str, &str)]| {
+        let env: Env = [
+            ("APP_NAME", "MyCIC"),
+            ("CACHE_PREFIX", "rust-cache-"),
+            ("REDIS_PREFIX", "rust-redis-"),
+            ("PORTAL_PHP_CACHE_STORE", store),
+            ("PORTAL_PHP_APP_NAME", php_name),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .chain(
+            overrides
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string())),
+        )
+        .collect();
         PortalConfig::from_env(&env).cache.php.unwrap().prefix
     };
-    assert_eq!(prefix("My App", "database"), "my-app-cache-");
-    assert_eq!(prefix("My App", "redis"), "my-app-database-my-app-cache-");
+    assert_eq!(prefix("database", "", &[]), "laravel-cache-");
+    assert_eq!(prefix("redis", "", &[]), "laravel-database-laravel-cache-");
+    assert_eq!(prefix("database", "My App", &[]), "my-app-cache-");
     assert_eq!(
-        prefix("  My__App@Campus!  ", "database"),
+        prefix("redis", "My App", &[]),
+        "my-app-database-my-app-cache-"
+    );
+    assert_eq!(
+        prefix("database", "  My__App@Campus!  ", &[]),
         "my-app-at-campus-cache-"
     );
-    assert_eq!(prefix("", "database"), "laravel-cache-");
+    assert_eq!(
+        prefix(
+            "redis",
+            "My App",
+            &[
+                ("PORTAL_PHP_CACHE_PREFIX", "php-cache-"),
+                ("PORTAL_PHP_REDIS_PREFIX", "php-redis-")
+            ]
+        ),
+        "php-redis-php-cache-"
+    );
 }
 
 #[cfg(feature = "sqlite")]

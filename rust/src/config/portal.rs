@@ -1675,7 +1675,7 @@ impl PortalPhpCacheConfig {
     fn from_env(env: &Env) -> Option<Self> {
         let store: String = env.get("PORTAL_PHP_CACHE_STORE")?;
         let app_name = env
-            .get::<String>("APP_NAME")
+            .get::<String>("PORTAL_PHP_APP_NAME")
             .unwrap_or_else(|| "laravel".into());
         let app_slug = app_name
             .replace('@', " at ")
@@ -1686,7 +1686,6 @@ impl PortalPhpCacheConfig {
             .to_ascii_lowercase();
         let cache_prefix: String = env
             .get("PORTAL_PHP_CACHE_PREFIX")
-            .or_else(|| env.get("CACHE_PREFIX"))
             .unwrap_or_else(|| format!("{app_slug}-cache-"));
         let (store, prefix) = match store.as_str() {
             "database" => (
@@ -1700,7 +1699,7 @@ impl PortalPhpCacheConfig {
             ),
             "redis" => {
                 let redis_prefix: String = env
-                    .get("REDIS_PREFIX")
+                    .get("PORTAL_PHP_REDIS_PREFIX")
                     .unwrap_or_else(|| format!("{app_slug}-database-"));
                 (
                     PortalPhpCacheStore::Redis {
