@@ -3,6 +3,9 @@ pub mod middleware;
 pub mod rate_limit;
 pub mod requests;
 
+#[path = "controllers/portal_data/mod.rs"]
+pub(crate) mod portal_data;
+
 use laravel::foundation::ApplicationBuilder;
 
 use crate::config::portal::PortalConfig;
