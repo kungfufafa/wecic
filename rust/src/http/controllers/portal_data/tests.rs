@@ -20,11 +20,38 @@ fn app() -> Application {
             ("PORTAL_ARCHIVE_ENABLED", "true"),
             ("PORTAL_ARCHIVE_OFFLINE_LOGIN", "true"),
             ("CAMPUS_REQUEST_TIMEOUT", "1"),
+            ("CAMPUS_REQUEST_DELAY", "0"),
+            ("CAMPUS_BULK_REQUEST_DELAY", "0"),
             ("PORTAL_REVIEWER_USERNAME", "store-reviewer"),
             ("PORTAL_REVIEWER_PASSWORD", "reviewer-fixture-password"),
         ])
         .refresh_database()
         .create()
+}
+
+#[laravel::test(app = app)]
+async fn reviewer_dashboard_and_assignments_build_without_snapshots(app: Application) {
+    let signed_in = app
+        .post("/api/auth/login")
+        .with_session(json!({"_token":"matching"}))
+        .header("x-csrf-token", "matching")
+        .json(json!({"username":"store-reviewer","password":"reviewer-fixture-password"}))
+        .await;
+    signed_in
+        .assert_ok()
+        .assert_json_path("data.offline", false);
+    app.get("/api/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_json_path("meta.status", "synced")
+        .assert_json_path("data.user_info.name", "Mahasiswa Contoh");
+    let assignments = app
+        .get("/api/assignment/pending")
+        .with_cookies_from(&signed_in)
+        .await;
+    assignments.assert_ok().assert_json_path("success", true);
+    assert!(assignments.json()["data"]["assignments"].is_array());
 }
 
 #[laravel::test(app = app)]
