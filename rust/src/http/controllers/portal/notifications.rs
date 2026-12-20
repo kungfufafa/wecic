@@ -15,6 +15,9 @@ use crate::http::middleware::StartPortalSession;
 use crate::models::{PortalNotification, PortalPushToken};
 
 pub(super) async fn owner(auth: &Auth, token: &str) -> Result<Option<String>> {
+    if let Some(owner) = auth.offline_owner(token).await? {
+        return Ok(Some(owner));
+    }
     let Some(campus) = auth.sessions.get_session(token).await? else {
         return Ok(None);
     };

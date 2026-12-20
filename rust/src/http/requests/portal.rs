@@ -116,6 +116,12 @@ pub struct PortalAnnouncementRequest {
     pub page: Option<i64>,
 }
 
+impl PortalAnnouncementRequest {
+    pub fn page(&self) -> Option<i64> {
+        self.page
+    }
+}
+
 impl FormRequest for PortalAnnouncementRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] =
         &[("page", &["sometimes", "integer", "min:1", "max:500"])];
@@ -130,6 +136,12 @@ impl FormRequest for PortalAnnouncementRequest {
 #[validate(form = "default")]
 pub struct PortalArchiveClassRequest {
     pub id: i64,
+}
+
+impl PortalArchiveClassRequest {
+    pub fn class_id(&self) -> String {
+        self.id.to_string()
+    }
 }
 
 impl FormRequest for PortalArchiveClassRequest {
@@ -170,6 +182,12 @@ impl FormRequest for PortalArchiveDestroyRequest {
 #[validate(form = "default")]
 pub struct PortalArchiveVersionIndexRequest {
     pub params_hash: Option<String>,
+}
+
+impl PortalArchiveVersionIndexRequest {
+    pub fn params_hash(&self) -> Option<&str> {
+        self.params_hash.as_deref()
+    }
 }
 
 impl FormRequest for PortalArchiveVersionIndexRequest {
@@ -268,6 +286,16 @@ pub struct PortalFileDownloadRequest {
     pub name: Option<String>,
 }
 
+impl PortalFileDownloadRequest {
+    pub fn campus_path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn download_name(&self) -> Option<&str> {
+        trimmed(self.name.as_deref())
+    }
+}
+
 impl FormRequest for PortalFileDownloadRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] = &[
         ("path", &["required", "string", "max:2048", "campus_file"]),
@@ -287,6 +315,12 @@ impl FormRequest for PortalFileDownloadRequest {
 #[validate(form = "default")]
 pub struct PortalKrsDetailRequest {
     pub id: i64,
+}
+
+impl PortalKrsDetailRequest {
+    pub fn krs_id(&self) -> i64 {
+        self.id
+    }
 }
 
 impl FormRequest for PortalKrsDetailRequest {
@@ -334,6 +368,24 @@ pub struct PortalNotificationIndexRequest {
     pub before: Option<i64>,
 }
 
+impl PortalNotificationIndexRequest {
+    pub fn unread_only(&self) -> bool {
+        self.unread.unwrap_or_default()
+    }
+
+    pub fn limit(&self) -> i64 {
+        self.limit_with_default(30)
+    }
+
+    pub fn limit_with_default(&self, page_size: i64) -> i64 {
+        self.limit.unwrap_or(page_size)
+    }
+
+    pub fn before(&self) -> Option<i64> {
+        self.before
+    }
+}
+
 impl FormRequest for PortalNotificationIndexRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] = &[
         ("unread", &["sometimes", "boolean"]),
@@ -359,6 +411,16 @@ pub struct PortalNotificationReadRequest {
     pub ids: Option<Vec<i64>>,
     pub all: Option<bool>,
     pub up_to: Option<i64>,
+}
+
+impl PortalNotificationReadRequest {
+    pub fn ids(&self) -> Option<Vec<i64>> {
+        (!self.all.unwrap_or_default()).then(|| unique(self.ids.as_deref().unwrap_or_default()))
+    }
+
+    pub fn up_to(&self) -> Option<i64> {
+        self.up_to
+    }
 }
 
 impl FormRequest for PortalNotificationReadRequest {
@@ -456,6 +518,20 @@ pub struct PortalPasswordChangeRequest {
     pub new_password_confirmation: String,
 }
 
+impl PortalPasswordChangeRequest {
+    pub fn current_password(&self) -> &str {
+        &self.current_password
+    }
+
+    pub fn new_password(&self) -> &str {
+        &self.new_password
+    }
+
+    pub fn new_password_confirmation(&self) -> &str {
+        &self.new_password_confirmation
+    }
+}
+
 impl FormRequest for PortalPasswordChangeRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] = &[
         ("current_password", &["required", "string", "max:255"]),
@@ -504,6 +580,16 @@ pub struct PortalPushTokenRequest {
     pub platform: Option<String>,
 }
 
+impl PortalPushTokenRequest {
+    pub fn push_token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn platform(&self) -> Option<&str> {
+        self.platform.as_deref()
+    }
+}
+
 impl FormRequest for PortalPushTokenRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] = &[
         (
@@ -538,6 +624,12 @@ pub struct PortalRefreshRequest {
     pub domains: Vec<String>,
 }
 
+impl PortalRefreshRequest {
+    pub fn domains(&self) -> Vec<String> {
+        unique(&self.domains)
+    }
+}
+
 impl FormRequest for PortalRefreshRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] = &[
         ("domains", &["required", "array", "min:1"]),
@@ -563,6 +655,24 @@ pub struct PortalThesisSearchRequest {
     pub page: Option<i64>,
     pub per_page: Option<i64>,
     pub similar_to: Option<String>,
+}
+
+impl PortalThesisSearchRequest {
+    pub fn filters(&self) -> Value {
+        serde_json::json!({
+        "q": trimmed(self.q.as_deref()),
+        "prodi": trimmed(self.prodi.as_deref()),
+        "ta": trimmed(self.ta.as_deref()),
+        "pembimbing": trimmed(self.pembimbing.as_deref()),
+        "sort": trimmed(self.sort.as_deref()),
+        "page": self.page.unwrap_or(1),
+        "per_page": self.per_page.unwrap_or(20),
+        })
+    }
+
+    pub fn similar_to(&self) -> Option<&str> {
+        trimmed(self.similar_to.as_deref())
+    }
 }
 
 impl FormRequest for PortalThesisSearchRequest {
@@ -655,6 +765,21 @@ impl FormRequest for PortalTokenLoginRequest {
 pub struct PortalTranscriptRequest {
     pub target_ipk: Option<f64>,
     pub next_sks: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct TranscriptSimulation {
+    pub target_ipk: f64,
+    pub next_sks: i64,
+}
+
+impl PortalTranscriptRequest {
+    pub fn simulation(&self) -> Option<TranscriptSimulation> {
+        Some(TranscriptSimulation {
+            target_ipk: self.target_ipk?,
+            next_sks: self.next_sks?,
+        })
+    }
 }
 
 impl FormRequest for PortalTranscriptRequest {

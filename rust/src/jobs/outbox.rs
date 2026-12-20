@@ -7,7 +7,7 @@ use laravel::crypt::Encrypted;
 use laravel::db::values;
 use laravel::queue::{Queueable, job};
 use laravel::time::{Dates, SignedDuration, ToSpan};
-use laravel::{db, hash, storage};
+use laravel::{db, hash};
 use serde_json::{Value, json};
 
 use crate::actions::{
@@ -650,7 +650,7 @@ async fn submit_item(
     let Some(path) = item.file_path.as_deref().filter(|path| outbox_file(path)) else {
         return Ok(Submission::Invalid("File antrean tidak tersedia."));
     };
-    let disk = storage::disk("local")?;
+    let disk = crate::actions::attachment_disk()?;
     if !disk.exists(path).await? {
         return Ok(Submission::Invalid("File antrean tidak tersedia."));
     }
@@ -746,7 +746,7 @@ async fn settle(
         .await?
         > 0;
     if updated && let Some(path) = item.file_path.as_deref().filter(|path| outbox_file(path)) {
-        let _ = storage::disk("local")?.delete(path).await;
+        let _ = crate::actions::attachment_disk()?.delete(path).await;
     }
     Ok(updated)
 }
@@ -835,6 +835,7 @@ impl FlushPortalOutboxJob {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use laravel::storage;
     use laravel::{Application, config::Env, model::create};
     use wiremock::matchers::{
         body_string_contains, method, path, query_param, query_param_is_missing,

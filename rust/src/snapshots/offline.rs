@@ -176,6 +176,9 @@ impl OfflineAccess {
             .await?
             .filter(|session| session.is_active && !session.is_offline)
             .ok_or(PortalError::SessionExpired)?;
+        if session.is_reviewer() {
+            return Ok(());
+        }
         self.remember(
             &session.username,
             password,
@@ -285,6 +288,16 @@ impl OfflineAccess {
                 .user_info
                 .map_or_else(|| json!([]), |value| value.into_inner()),
         })
+    }
+
+    pub(crate) async fn offline_session_owner(&self, token: &str) -> Result<Option<String>> {
+        if !self.enabled() {
+            return Ok(None);
+        }
+        let Some(session) = cache::get::<OfflineSession>(&offline_key(token)).await? else {
+            return Ok(None);
+        };
+        Ok(self.find(&session.owner).await?.map(|_| session.owner))
     }
 
     pub async fn access(&self, token: &str) -> Result<DatasetAccess> {

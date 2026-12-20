@@ -33,21 +33,303 @@ fn portal_app() -> Application {
 }
 
 fn test_client(server: &MockServer, auto_relogin: bool) -> PortalClient {
-    let base = server.uri();
-    let env: Env = [
-        ("CAMPUS_BASE_URL", base.as_str()),
-        (
+    test_client_with_env(
+        server,
+        [(
             "CAMPUS_AUTO_RELOGIN",
             if auto_relogin { "true" } else { "false" },
-        ),
-    ]
-    .into_iter()
-    .collect();
+        )],
+    )
+}
+
+fn test_client_with_env<'a>(
+    server: &MockServer,
+    extra: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> PortalClient {
+    let base = server.uri();
+    let env: Env = extra
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .chain([("CAMPUS_BASE_URL".to_owned(), base.clone())])
+        .collect();
     PortalClient::with_guard(
         PortalConfig::from_env(&env),
         PortalUrlGuard::parse(&base).unwrap(),
     )
     .configure_transport(|builder| builder.no_proxy())
+}
+
+#[laravel::test(app = portal_app)]
+fn php_cache_prefixes_use_only_php_namespace_settings(_app: Application) {
+    let prefix = |store, php_name, overrides: &[(&str, &str)]| {
+        let env: Env = [
+            ("APP_NAME", "MyCIC"),
+            ("CACHE_PREFIX", "rust-cache-"),
+            ("REDIS_PREFIX", "rust-redis-"),
+            ("PORTAL_PHP_CACHE_STORE", store),
+            ("PORTAL_PHP_APP_NAME", php_name),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .chain(
+            overrides
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string())),
+        )
+        .collect();
+        PortalConfig::from_env(&env).cache.php.unwrap().prefix
+    };
+    assert_eq!(prefix("database", "", &[]), "laravel-cache-");
+    assert_eq!(prefix("redis", "", &[]), "laravel-database-laravel-cache-");
+    assert_eq!(prefix("database", "My App", &[]), "my-app-cache-");
+    assert_eq!(
+        prefix("redis", "My App", &[]),
+        "my-app-database-my-app-cache-"
+    );
+    assert_eq!(
+        prefix("database", "  My__App@Campus!  ", &[]),
+        "my-app-at-campus-cache-"
+    );
+    assert_eq!(
+        prefix(
+            "redis",
+            "My App",
+            &[
+                ("PORTAL_PHP_CACHE_PREFIX", "php-cache-"),
+                ("PORTAL_PHP_REDIS_PREFIX", "php-redis-")
+            ]
+        ),
+        "php-redis-php-cache-"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+fn php_cache_app() -> Application {
+    crate::testing::configure()
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+            (
+                "APP_KEY",
+                "base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+            ),
+            ("APP_CIPHER", "AES-256-CBC"),
+        ])
+        .create()
+}
+
+#[cfg(feature = "sqlite")]
+#[laravel::test(app = php_cache_app)]
+async fn reads_php_cache_and_uses_profile_and_both_class_lists_for_recording(_app: Application) {
+    use jiff::{Timestamp, ToSpan};
+    use laravel::db;
+
+    db::query!("CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, expiration INTEGER NOT NULL)")
+        .statement()
+        .await
+        .unwrap();
+    let server = MockServer::start().await;
+    let client = test_client_with_env(
+        &server,
+        [
+            ("PORTAL_PHP_CACHE_STORE", "database"),
+            ("PORTAL_PHP_CACHE_PREFIX", "php-test-"),
+        ],
+    );
+    let manager = PortalSessionManager::new(client.clone());
+    let now = Timestamp::now();
+    let expires = now.checked_add(300.seconds()).unwrap();
+    let insert = |key: String, value: String, expiration: i64| async move {
+        let key = format!("php-test-{key}");
+        db::query!(
+            "INSERT INTO cache (key, value, expiration) VALUES ({key}, {value}, {expiration})"
+        )
+        .insert()
+        .await
+        .unwrap();
+    };
+    let token = "P".repeat(64);
+    let expired_token = "E".repeat(64);
+    let php_cookies = serde_json::json!([{
+        "Name": "sid", "Value": "php-demo-cookie", "Domain": "127.0.0.1",
+        "Path": "/portal/", "Expires": expires.as_second(), "Secure": false, "HttpOnly": true
+    }]);
+    let sealed = crypt::encrypt_string(&php_cookies.to_string()).unwrap();
+    let stored_session = |token: &str| {
+        format!(
+            r#"a:8:{{s:5:"token";s:64:"{token}";s:8:"username";s:9:"202301001";s:9:"user_info";a:0:{{}}s:7:"cookies";s:{}:"{sealed}";s:10:"login_time";s:{}:"{now}";s:13:"last_activity";s:{}:"{now}";s:10:"expires_at";s:{}:"{expires}";s:9:"is_active";b:1;}}"#,
+            sealed.len(),
+            now.to_string().len(),
+            now.to_string().len(),
+            expires.to_string().len(),
+        )
+    };
+    let session_key = format!("cic_session_{token}");
+    insert(
+        session_key.clone(),
+        stored_session(&token),
+        expires.as_second(),
+    )
+    .await;
+    insert(
+        format!("cic_session_{expired_token}"),
+        stored_session(&expired_token),
+        now.as_second() - 1,
+    )
+    .await;
+    for (key, value) in [
+        (
+            "portal_owner_dc20f22e6860917a20dea2ebee55a24bd0995b51bac249e29d0e87611e993df3",
+            r#"s:24:"student_0123456789abcdef";"#,
+        ),
+        (
+            "portal_snapshot_66753773d8053e0d5bd529f6ecad615d",
+            r#"a:1:{s:4:"data";a:1:{s:7:"profile";a:5:{s:4:"nama";s:11:"Nama Contoh";s:5:"email";s:23:"private@example.invalid";s:2:"hp";s:12:"081234567890";s:12:"alamat_rumah";s:13:"Jalan Cempaka";s:7:"program";s:18:"Teknik Informatika";}}}"#,
+        ),
+        (
+            "portal_snapshot_3c80557dbf9ddea95bda126c99157224",
+            r#"a:1:{s:4:"data";a:1:{s:7:"classes";a:1:{i:0;a:1:{s:13:"lecturer_info";a:1:{s:4:"name";s:16:"Dosen LMS Contoh";}}}}}"#,
+        ),
+        (
+            "portal_snapshot_cb3b065e0ca2bdef2359735020379848",
+            r#"a:1:{s:4:"data";a:1:{s:7:"classes";a:1:{i:0;a:1:{s:13:"lecturer_name";s:15:"Dosen Kelas Uji";}}}}"#,
+        ),
+    ] {
+        insert(key.to_owned(), value.to_owned(), expires.as_second()).await;
+    }
+
+    let session = manager.get_session(&token).await.unwrap().unwrap();
+    assert_eq!(session.username, "202301001");
+    assert_eq!(session.expires_at, expires);
+    assert!(manager.validate_session(&token).await.unwrap());
+    assert!(!manager.validate_session(&expired_token).await.unwrap());
+    let connection = manager.connection(&token).await.unwrap().unwrap();
+    dashboard()
+        .and(header("cookie", "sid=php-demo-cookie"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(2)
+        .mount(&server)
+        .await;
+    assert!(client.is_session_alive(&connection).await.unwrap());
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Alive
+    );
+    let context = RecordingContext::from_session(&token, &session, &connection).await;
+    assert_eq!(context.names, ["Nama Contoh"]);
+    assert_eq!(context.emails, ["private@example.invalid"]);
+    assert_eq!(context.lecturers, ["Dosen LMS Contoh", "Dosen Kelas Uji"]);
+    let sanitized = PortalResponseRecorder::sanitize(
+        "<p>Nama Contoh 202301001 private@example.invalid 081234567890 Jalan Cempaka Dosen LMS Contoh Dosen Kelas Uji Teknik Informatika</p>",
+        &context,
+    ).unwrap();
+    assert!(sanitized.contains("Teknik Informatika"));
+    for private in [
+        "Nama Contoh",
+        "202301001",
+        "private@example.invalid",
+        "081234567890",
+        "Jalan Cempaka",
+        "Dosen LMS Contoh",
+        "Dosen Kelas Uji",
+    ] {
+        assert!(!sanitized.contains(private));
+    }
+    let session_key = format!("php-test-{session_key}");
+    db::query!("DELETE FROM cache WHERE key = {session_key}")
+        .delete()
+        .await
+        .unwrap();
+    assert!(manager.get_session(&token).await.unwrap().is_none());
+}
+
+#[laravel::test(app = portal_app)]
+async fn reviewer_signin_serves_fixtures_without_campus_requests_or_password_retention(
+    _app: Application,
+) {
+    let server = MockServer::start().await;
+    let client = test_client_with_env(
+        &server,
+        [
+            ("CAMPUS_AUTO_RELOGIN", "true"),
+            ("PORTAL_REVIEWER_USERNAME", "  reviewer-example  "),
+            ("PORTAL_REVIEWER_PASSWORD", " synthetic-review-secret "),
+        ],
+    );
+    let manager = PortalSessionManager::new(client.clone());
+    assert!(matches!(
+        manager
+            .create_session("reviewer-example", "synthetic-review-secret", true)
+            .await,
+        Err(PortalError::CredentialsRefused)
+    ));
+    let (token, session) = manager
+        .create_session(" reviewer-example ", " synthetic-review-secret ", true)
+        .await
+        .unwrap();
+    assert_eq!(session.username, "store-reviewer");
+    assert_eq!(session.user_info["name"], "Mahasiswa Contoh");
+    assert_eq!(session.user_info["nim"], "20990000001");
+    assert!(serde_json::to_value(&session).unwrap()["encrypted_credentials"].is_null());
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Alive
+    );
+
+    let without_reviewer_config = PortalSessionManager::new(test_client(&server, false));
+    let connection = without_reviewer_config
+        .connection(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, profile) = client.endpoint("profile").unwrap();
+    let response = connection.get(profile).await.unwrap();
+    assert!(response.text().await.unwrap().contains("20990000001"));
+    let (_, referer) = client.endpoint("password_form").unwrap();
+    let (_, submit) = client.endpoint("password_submit").unwrap();
+    assert!(
+        connection
+            .post_form(submit, &referer, &Default::default())
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let unknown = Url::parse(&format!("{}/unknown", server.uri())).unwrap();
+    assert!(matches!(
+        connection.get(unknown).await,
+        Err(PortalError::Connection)
+    ));
+    assert!(manager.destroy_session(&token).await.unwrap());
+    assert!(manager.connection(&token).await.unwrap().is_none());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[laravel::test(app = portal_app)]
+async fn reviewer_config_does_not_shadow_a_nim_or_an_account_when_disabled(_app: Application) {
+    let server = MockServer::start().await;
+    login_page(&server, 2).await;
+    login_post().expect(2).mount(&server).await;
+    dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (username, password) in [("202301001", "different-password"), ("202301001", "")] {
+        let client = test_client_with_env(
+            &server,
+            [
+                ("PORTAL_REVIEWER_USERNAME", username),
+                ("PORTAL_REVIEWER_PASSWORD", password),
+            ],
+        );
+        let login = client
+            .login("202301001", "synthetic-password")
+            .await
+            .unwrap();
+        assert_eq!(login.user_info["name"], "Example Student");
+        assert!(!login.connection.reviewer);
+    }
 }
 
 async fn login_page(server: &MockServer, expected: u64) {

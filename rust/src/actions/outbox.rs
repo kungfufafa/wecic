@@ -3,6 +3,7 @@ use super::{
     Attachment, AttendanceTarget, Fields, OperationStage, PortalOperationTracker,
     PortalUploadLocks, SipandaiSubmissionService, StorageError, UploadOutcome, UploadTarget,
 };
+use crate::app::SHARED_PRIVATE_DISK;
 use crate::config::portal::PortalConfig;
 use crate::portal::PortalError;
 use jiff::{SignedDuration, Timestamp, ToSpan};
@@ -770,6 +771,24 @@ fn new_id() -> String {
 
 fn queue_path(owner: &str) -> String {
     format!("portal-outbox/{}.json.enc", owner_key(owner))
+}
+
+pub(crate) async fn erase_local_outbox(owner: &str) -> laravel::Result<()> {
+    let path = queue_path(owner);
+    cache::lock(&format!("{path}:mutation"), 60.seconds())?
+        .block(5.seconds())
+        .get(|| async { storage::disk("local")?.delete(&path).await })
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn attachment_disk() -> laravel::Result<storage::Disk> {
+    let config = laravel::config();
+    if config.filesystems.disks.contains_key(SHARED_PRIVATE_DISK) {
+        storage::disk(SHARED_PRIVATE_DISK)
+    } else {
+        storage::disk("local")
+    }
 }
 
 async fn read_entries(path: &str) -> laravel::Result<BTreeMap<String, Entry>> {

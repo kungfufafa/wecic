@@ -1,10 +1,11 @@
 use super::url_guard::RFC3986_ENCODE_SET;
-use super::{PortalConnection, PortalSession};
+use super::{PortalConnection, PortalSession, php_cache};
 use crate::config::portal::PortalConfig;
 use jiff::Timestamp;
 use percent_encoding::utf8_percent_encode;
 use regex::{Captures, Regex, RegexBuilder};
 use scraper::{ElementRef, Html, Node, Selector};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{DirBuilder, OpenOptions};
@@ -30,6 +31,19 @@ static TOKEN_PARAMETER: LazyLock<Regex> = LazyLock::new(|| {
 static LECTURER_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:nama\s+)?dosen(?:\s+(?:pengampu\w*|pembimbing(?:\s+\w+)?|wali))?$").unwrap()
 });
+const PROFILE_IDENTITY_KEYS: &[&str] = &[
+    "nama",
+    "nim",
+    "email",
+    "hp",
+    "telp",
+    "alamat_rumah",
+    "tempat_lahir",
+    "tanggal_lahir",
+    "nisn",
+    "asal_sekolah",
+    "alamat_sekolah",
+];
 
 #[derive(Clone, Default)]
 pub struct RecordingContext {
@@ -43,7 +57,7 @@ pub struct RecordingContext {
 }
 
 impl RecordingContext {
-    pub fn from_session(
+    pub async fn from_session(
         token: &str,
         session: &PortalSession,
         connection: &PortalConnection,
@@ -55,18 +69,60 @@ impl RecordingContext {
         };
         context.secrets.push(token.to_owned());
         for (key, value) in &session.user_info {
-            match key.as_str() {
-                "name" | "nama" | "student_name" | "nama_mahasiswa" => {
-                    context.names.push(value.clone())
-                }
-                "student_id" | "nim" | "username" => context.student_ids.push(value.clone()),
-                _ if EMAIL.is_match(value) => context.emails.push(value.clone()),
-                _ => {
-                    context.user_info.insert(key.clone(), value.clone());
+            context.add_identity(key, key, value);
+        }
+        let config = &connection.config;
+        if let Ok(Some(owner)) = php_cache::owner(config, token, &session.username).await {
+            if let Ok(Some(profile)) = php_cache::snapshot(config, &owner, "profile").await {
+                context.add_profile_identity(profile.get("profile").unwrap_or(&profile), "profile");
+            }
+            for dataset in ["lms_classes", "classes"] {
+                if let Ok(Some(classes)) = php_cache::snapshot(config, &owner, dataset).await {
+                    collect_lecturers(&classes, &mut context.lecturers);
                 }
             }
         }
         context
+    }
+
+    fn add_identity(&mut self, key: &str, path: &str, value: &str) {
+        match key {
+            "name" | "nama" | "student_name" | "nama_mahasiswa" => {
+                self.names.push(value.to_owned())
+            }
+            "student_id" | "nim" | "npm" | "username" | "nomor_induk" => {
+                self.student_ids.push(value.to_owned())
+            }
+            _ if EMAIL.is_match(value) => self.emails.push(value.to_owned()),
+            _ => {
+                self.user_info.insert(path.to_owned(), value.to_owned());
+            }
+        }
+    }
+
+    fn add_profile_identity(&mut self, data: &Value, path: &str) {
+        walk_cache_values(data, &mut |key, value, parents| {
+            let key = key.to_ascii_lowercase();
+            if PROFILE_IDENTITY_KEYS.contains(&key.as_str()) {
+                let numeric;
+                let value = match value {
+                    Value::String(value) => value.trim(),
+                    Value::Number(number) => {
+                        numeric = number.to_string();
+                        &numeric
+                    }
+                    _ => return,
+                };
+                if value.chars().count() >= 3 && value.chars().any(char::is_alphanumeric) {
+                    let field = std::iter::once(path)
+                        .chain(parents.iter().copied())
+                        .chain([key.as_str()])
+                        .collect::<Vec<_>>()
+                        .join("_");
+                    self.add_identity(&key, &field, value);
+                }
+            }
+        });
     }
 
     fn has_identity(&self) -> bool {
@@ -78,6 +134,49 @@ impl RecordingContext {
                 .iter()
                 .any(|id| id.trim().chars().count() >= 3)
     }
+}
+
+fn collect_lecturers(data: &Value, names: &mut Vec<String>) {
+    walk_cache_values(data, &mut |key, value, _| {
+        let lecturer = match key {
+            "lecturer_name" => value.as_str(),
+            "lecturer_info" => value.get("name").and_then(Value::as_str),
+            _ => None,
+        };
+        if let Some(name) = lecturer.map(str::trim).filter(|name| !name.is_empty())
+            && !names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            names.push(name.to_owned());
+        }
+    });
+}
+
+fn walk_cache_values(data: &Value, visit: &mut impl FnMut(&str, &Value, &[&str])) {
+    fn walk<'a>(
+        data: &'a Value,
+        parents: &mut Vec<&'a str>,
+        visit: &mut impl FnMut(&str, &Value, &[&str]),
+    ) {
+        match data {
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    visit(key, value, parents);
+                    parents.push(key);
+                    walk(value, parents, visit);
+                    parents.pop();
+                }
+            }
+            Value::Array(items) => {
+                for value in items {
+                    walk(value, parents, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(data, &mut Vec::new(), visit);
 }
 
 pub struct PortalResponseRecorder {

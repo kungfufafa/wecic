@@ -142,6 +142,7 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
     let archived_files = ArchivedFileStore::new(portal.archive.files.clone());
     let (mut versions, mut files) = (0, 0);
     for key in &owners {
+        crate::actions::erase_local_outbox(key).await?;
         for version in PortalArchiveVersion::query()
             .filter(PortalArchiveVersion::for_owner(key))
             .get()
@@ -180,7 +181,7 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
             notebook_disk.delete(&path).await?;
         }
     }
-    let outbox_disk = storage::disk("local")?;
+    let outbox_disk = crate::actions::attachment_disk()?;
     for path in PortalOutboxItem::query()
         .filter(PortalOutboxItem::owner_hash.is_in(owners.clone()))
         .pluck::<_, Option<String>>(PortalOutboxItem::file_path)

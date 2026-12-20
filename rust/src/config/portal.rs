@@ -43,6 +43,24 @@ pub struct PortalConfig {
 pub struct PortalCacheConfig {
     pub resources: BTreeMap<String, u64>,
     pub default_ttl: u64,
+    pub php: Option<PortalPhpCacheConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalPhpCacheConfig {
+    pub prefix: String,
+    pub store: PortalPhpCacheStore,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortalPhpCacheStore {
+    Database {
+        table: String,
+        connection: Option<String>,
+    },
+    Redis {
+        connection: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1653,6 +1671,51 @@ fn build_endpoints(urls: &PortalUrls) -> BTreeMap<String, PortalEndpointConfig> 
     ])
 }
 
+impl PortalPhpCacheConfig {
+    fn from_env(env: &Env) -> Option<Self> {
+        let store: String = env.get("PORTAL_PHP_CACHE_STORE")?;
+        let app_name = env
+            .get::<String>("PORTAL_PHP_APP_NAME")
+            .unwrap_or_else(|| "laravel".into());
+        let app_slug = app_name
+            .replace('@', " at ")
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase();
+        let cache_prefix: String = env
+            .get("PORTAL_PHP_CACHE_PREFIX")
+            .unwrap_or_else(|| format!("{app_slug}-cache-"));
+        let (store, prefix) = match store.as_str() {
+            "database" => (
+                PortalPhpCacheStore::Database {
+                    table: env.get("DB_CACHE_TABLE").unwrap_or_else(|| "cache".into()),
+                    connection: env
+                        .get::<String>("DB_CACHE_CONNECTION")
+                        .filter(|name| !name.is_empty()),
+                },
+                cache_prefix,
+            ),
+            "redis" => {
+                let redis_prefix: String = env
+                    .get("PORTAL_PHP_REDIS_PREFIX")
+                    .unwrap_or_else(|| format!("{app_slug}-database-"));
+                (
+                    PortalPhpCacheStore::Redis {
+                        connection: env
+                            .get("REDIS_CACHE_CONNECTION")
+                            .unwrap_or_else(|| "cache".into()),
+                    },
+                    format!("{redis_prefix}{cache_prefix}"),
+                )
+            }
+            _ => return None,
+        };
+        Some(Self { prefix, store })
+    }
+}
+
 impl PortalConfig {
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
@@ -1678,6 +1741,7 @@ impl PortalConfig {
         cache: PortalCacheConfig {
             resources: build_cache_resources(env),
             default_ttl: env.get("CAMPUS_CACHE_HTML_TTL").unwrap_or(300),
+            php: PortalPhpCacheConfig::from_env(env),
         },
         sync: PortalSyncConfig {
             lock_ttl: env.get("PORTAL_SYNC_LOCK_TTL").unwrap_or(300),

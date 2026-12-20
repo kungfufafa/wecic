@@ -1,6 +1,8 @@
-use super::{FormErrors, FormRequest, Input, RequestContext, Uploads, hooks::*};
+use super::{FormErrors, FormRequest, Input, RequestContext, Uploads, date, hooks::*};
+use jiff::{ZonedDateTime, tz::TimeZone};
 use laravel::http::UploadedFile;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 #[laravel::input]
 #[validate(form = "default")]
@@ -317,6 +319,154 @@ impl FormRequest for SipandaiFlowRequest {
 pub struct SipandaiMeetingDetailRequest {
     pub meeting_id: i64,
     pub courses_id: i64,
+}
+
+impl SipandaiAssignmentDeleteRequest {
+    pub fn submission_id(&self) -> i64 {
+        self.id
+    }
+    pub fn discussion_id(&self) -> i64 {
+        self.idx
+    }
+    pub fn meeting_number(&self) -> i64 {
+        self.pertemuan
+    }
+    pub fn course_id(&self) -> Option<i64> {
+        self.courses_id
+    }
+}
+
+impl SipandaiAssignmentUploadRequest {
+    pub fn course_id(&self) -> i64 {
+        self.courses_id
+    }
+    pub fn discussion_id(&self) -> i64 {
+        self.id.unwrap_or_default()
+    }
+    pub fn meeting_id(&self) -> i64 {
+        self.meeting_id.unwrap_or_default()
+    }
+    pub fn meeting_number(&self) -> i64 {
+        self.pertemuan.unwrap_or_default()
+    }
+    pub fn has_direct_assignment_payload(&self) -> bool {
+        self.id.is_some() && self.pertemuan.is_some()
+    }
+    pub fn has_meeting_context(&self) -> bool {
+        self.meeting_id.is_some()
+    }
+    pub fn form_values(&self) -> Value {
+        portal_values(self.form_values.as_ref())
+    }
+    pub fn allow_closed(&self) -> bool {
+        self.allow_closed.unwrap_or_default()
+    }
+    pub fn deadline(&self) -> Option<ZonedDateTime> {
+        self.deadline_in(default_timezone())
+    }
+    pub fn deadline_in(&self, zone: &TimeZone) -> Option<ZonedDateTime> {
+        date::deadline(self.deadline.as_deref(), zone)
+    }
+    pub fn attachment(&self) -> &UploadedFile {
+        self.attachment
+            .as_ref()
+            .expect("Assignment attachment is not available")
+    }
+}
+
+impl SipandaiAttendanceRequest {
+    pub fn has_direct_attendance_payload(&self) -> bool {
+        self.courseid.is_some() && self.modulesid.is_some()
+    }
+    pub fn has_shortcut_context(&self) -> bool {
+        self.shortcut_context.is_some()
+    }
+    pub fn course_id(&self) -> i64 {
+        self.courseid.unwrap_or_default()
+    }
+    pub fn discussion_id(&self) -> i64 {
+        self.modulesid.unwrap_or_default()
+    }
+    pub fn meeting_number(&self) -> Option<i64> {
+        self.pertemuan
+    }
+    pub fn form_values(&self) -> Input {
+        fn nonempty(value: &Value) -> bool {
+            value.as_str().is_some_and(|text| !text.is_empty())
+        }
+        match self.form_values.as_ref() {
+            Some(Value::Object(values)) => values
+                .iter()
+                .filter(|(_, value)| nonempty(value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            Some(Value::Array(values)) => values
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| nonempty(value))
+                .map(|(index, value)| (index.to_string(), value.clone()))
+                .collect(),
+            _ => Input::new(),
+        }
+    }
+    pub fn deadline(&self) -> Option<ZonedDateTime> {
+        self.deadline_in(default_timezone())
+    }
+    pub fn deadline_in(&self, zone: &TimeZone) -> Option<ZonedDateTime> {
+        date::deadline(self.deadline.as_deref(), zone)
+    }
+    pub fn shortcut_context(&self) -> Option<&AttendanceShortcutContext> {
+        self.shortcut_context.as_ref()
+    }
+}
+
+impl SipandaiExamDetailRequest {
+    pub fn exam_id(&self) -> i64 {
+        self.id
+    }
+}
+
+impl SipandaiExamUploadRequest {
+    pub fn exam_id(&self) -> i64 {
+        self.id
+    }
+    pub fn form_values(&self) -> Value {
+        portal_values(self.form_values.as_ref())
+    }
+    pub fn deadline(&self) -> Option<ZonedDateTime> {
+        self.deadline_in(default_timezone())
+    }
+    pub fn deadline_in(&self, zone: &TimeZone) -> Option<ZonedDateTime> {
+        date::deadline(self.deadline.as_deref(), zone)
+    }
+    pub fn attachment(&self) -> &UploadedFile {
+        self.attachment
+            .as_ref()
+            .expect("Exam attachment is not available")
+    }
+}
+
+impl SipandaiMeetingDetailRequest {
+    pub fn meeting_id(&self) -> String {
+        self.meeting_id.to_string()
+    }
+    pub fn courses_id(&self) -> String {
+        self.courses_id.to_string()
+    }
+}
+
+fn portal_values(values: Option<&Value>) -> Value {
+    values
+        .filter(|value| value.is_object() || value.is_array())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Input::new()))
+}
+
+fn default_timezone() -> &'static TimeZone {
+    static JAKARTA: LazyLock<TimeZone> = LazyLock::new(|| {
+        TimeZone::get("Asia/Jakarta").unwrap_or_else(|_| jiff::tz::offset(7).to_time_zone())
+    });
+    &JAKARTA
 }
 
 impl FormRequest for SipandaiMeetingDetailRequest {

@@ -217,6 +217,70 @@ async fn account_deletion_removes_rows_recorded_under_a_previous_owner_key(
 }
 
 #[laravel::test(app = app)]
+async fn account_deletion_removes_php_uploads_and_legacy_rust_copies(
+    _app: Application,
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let shared = app::testing::configure()
+        .with_envs([
+            ("PORTAL_SHARED_PRIVATE_ROOT", root.path().to_str().unwrap()),
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+            ("PORTAL_OWNER_KEY", "fixture-owner-key"),
+            ("PORTAL_PREVIOUS_OWNER_KEYS", "former-fixture-key"),
+        ])
+        .refresh_database()
+        .create();
+    shared
+        .scope(async || {
+            let legacy = laravel::storage::fake("local")?;
+            let php = laravel::storage::disk("php-private")?;
+            let owner = "student_24d663a5b2acda6f";
+            let info = campus_session(&shared, "delete-shared-uploads", true).await?;
+            let bearer = mobile_session("delete-shared-uploads", info).await?;
+            let notebook = db::table("notebooks")
+                .insert_get_id(values! {"owner_hash": owner, "title": "My notebook"}, "id")
+                .await?;
+            let upload = format!("notebook-uploads/{notebook}/notes.pdf");
+            let attachment = "portal-outbox/attachment.pdf";
+            let rust_queue = format!("portal-outbox/{}.json.enc", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(owner)));
+            let unrelated = "portal-outbox/other-student.pdf";
+            for path in [&upload, attachment] {
+                php.put(path, b"php copy".as_slice()).await?;
+                legacy.put(path, b"old rust copy".as_slice()).await?;
+            }
+            legacy.put(&rust_queue, b"legacy queue".as_slice()).await?;
+            php.put(unrelated, b"keep".as_slice()).await?;
+            db::table("notebook_sources")
+                .insert(values! {
+                    "notebook_id": notebook, "kind": "upload", "title": "Notes", "disk_path": &upload,
+                })
+                .await?;
+            db::table("portal_outbox_items")
+                .insert(values! {
+                    "owner_hash": owner, "action": "assignment_upload", "file_path": attachment,
+                    "payload": "{}",
+                })
+                .await?;
+            shared.delete("/api/v1/account")
+                .header("authorization", &bearer)
+                .json(json!({"confirm": true}))
+                .await
+                .assert_ok()
+                .assert_json_path("data.notebooks", 1)
+                .assert_json_path("data.outbox", 1);
+            assert!(!legacy.exists(&rust_queue).await?);
+            for path in [&upload, attachment] {
+                assert!(!root.path().join(path).exists());
+                assert!(!legacy.exists(path).await?);
+            }
+            assert!(root.path().join(unrelated).exists());
+            Ok(())
+        })
+        .await
+}
+
+#[laravel::test(app = app)]
 async fn account_deletion_revokes_the_mobile_token(app: Application) -> Result<()> {
     let info = campus_session(&app, "delete-account", true).await?;
     let bearer = mobile_session("delete-account", info).await?;
