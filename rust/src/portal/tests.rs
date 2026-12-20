@@ -139,6 +139,46 @@ async fn login_posts_the_discovered_form_and_keeps_cookies_isolated(_app: Applic
 }
 
 #[laravel::test(app = portal_app)]
+async fn login_submits_fields_from_a_form_opened_between_table_rows(_app: Application) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/portal/mahasiswa/"))
+        .and(wiremock::matchers::query_param_is_missing("mod"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<title>Login</title><form action="?mod=cari"><input name="q"></form>
+            <table><tr><td><input name="before"></td></tr>
+            <form action="?mod=masuk" method="post"><input name="token" type="hidden" value="abc">
+            <tr><td><input name="txt_username"></td></tr>
+            <tr><td><input name="txt_password" type="password"></td></tr></form>
+            <tr><td><form action="?mod=other"><input name="other"></form></td></tr>
+            <tr><td><input name="after"></td></tr></table>"#,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(query_param("mod", "masuk"))
+        .and(wiremock::matchers::body_string(
+            "token=abc&txt_password=synthetic-password&txt_username=202301001",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Dashboard Mahasiswa"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(
+        test_client(&server, false)
+            .login("202301001", "synthetic-password")
+            .await
+            .is_ok()
+    );
+}
+
+#[laravel::test(app = portal_app)]
 async fn follows_session_loading_refresh_then_confirms_dashboard(_app: Application) {
     let server = MockServer::start().await;
     login_page(&server, 1).await;

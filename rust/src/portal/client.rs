@@ -392,16 +392,46 @@ fn form_inputs<'a>(
     inputs: &'a Selector,
 ) -> impl Iterator<Item = ElementRef<'a>> {
     let id = form.value().id();
+    let table_inputs = table_form_inputs(form, inputs);
     doc.select(inputs).filter(move |input| {
         if let Some(owner) = input.value().attr("form") {
             return id == Some(owner);
         }
-        input
+        let owner = input
             .ancestors()
             .filter_map(ElementRef::wrap)
-            .find(|parent| parent.value().name() == "form")
-            == Some(form)
+            .find(|parent| parent.value().name() == "form");
+        owner == Some(form) || (owner.is_none() && table_inputs.contains(input))
     })
+}
+
+fn table_form_inputs<'a>(form: ElementRef<'a>, inputs: &Selector) -> Vec<ElementRef<'a>> {
+    let table_parent = form
+        .parent()
+        .and_then(ElementRef::wrap)
+        .is_some_and(|parent| {
+            matches!(
+                parent.value().name(),
+                "table" | "tbody" | "thead" | "tfoot" | "tr"
+            )
+        });
+    if !table_parent || form.child_elements().next().is_some() {
+        return Vec::new();
+    }
+    let Some(table) = form
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .find(|element| element.value().name() == "table")
+    else {
+        return Vec::new();
+    };
+    table
+        .descendent_elements()
+        .skip_while(|element| *element != form)
+        .skip(1)
+        .take_while(|element| element.value().name() != "form")
+        .filter(|element| inputs.matches(element))
+        .collect()
 }
 
 fn input_type(input: ElementRef<'_>, kind: &str) -> bool {
