@@ -1,0 +1,319 @@
+use std::time::Duration;
+
+use app::auth::sanctum::hash_sanctum_token;
+use app::config::portal::PortalConfig;
+use app::models::{PortalNotification, PortalPushToken};
+use laravel::db::{self, values};
+use laravel::testing::prelude::*;
+use laravel::{Application, Result, cache};
+use serde_json::{Value, json};
+
+fn app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_DEBUG", "false"),
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+            ("CAMPUS_LOGIN_RATE_LIMIT_ATTEMPTS", "2"),
+            ("CAMPUS_ACTION_RATE_LIMIT_ATTEMPTS", "1"),
+            ("PORTAL_OWNER_KEY", "fixture-owner-key"),
+            ("PORTAL_PREVIOUS_OWNER_KEYS", "former-fixture-key"),
+        ])
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = app)]
+async fn auth_aliases_keep_csrf_token_mode_and_one_login_budget(app: Application) {
+    app.post("/api/auth/login")
+        .json(json!({}))
+        .await
+        .assert_status(419);
+
+    for prefix in ["/api", "/api/v1"] {
+        app.get(format!("{prefix}/auth/session"))
+            .await
+            .assert_status(401)
+            .assert_json_path("status", "error")
+            .assert_json_path("meta.campus_session_valid", false);
+        app.post(format!("{prefix}/auth/token"))
+            .json(json!({"username": "student"}))
+            .await
+            .assert_status(422)
+            .assert_header_missing("set-cookie")
+            .assert_exact_json(json!({
+                "status": "error",
+                "message": "Username dan password harus diisi",
+                "errors": {"password": ["Username dan password harus diisi"]},
+            }));
+    }
+    app.post("/api/v1/auth/token")
+        .json(json!({"username": "STUDENT"}))
+        .await
+        .assert_status(429)
+        .assert_json_path("meta.campus_session_valid", false)
+        .assert_header("x-ratelimit-remaining", "0");
+}
+
+async fn campus_session(app: &Application, token: &str, offline: bool) -> Result<Value> {
+    let config = app.config();
+    let prefix = &config.section::<PortalConfig>().session_prefix;
+    let now = laravel::now().timestamp();
+    let user_info = json!({"name": "Example Student"});
+    cache::put(
+        &format!("{prefix}{token}"),
+        json!({
+            "username": "202301001",
+            "user_info": user_info,
+            "login_time": now,
+            "last_activity": now,
+            "expires_at": "2099-01-01T00:00:00Z",
+            "upstream_checked_at": now,
+            "is_active": true,
+            "is_offline": offline,
+            "encrypted_cookies": null,
+            "encrypted_credentials": null,
+            "upstream_revision": 0,
+        }),
+        Duration::from_secs(120),
+    )
+    .await?;
+    Ok(user_info)
+}
+
+async fn mobile_session(token: &str, user_info: Value) -> Result<String> {
+    let session_id = laravel::str::random(40);
+    let now = laravel::now().timestamp();
+    let mobile_id = db::table("portal_mobile_sessions")
+        .insert_get_id(
+            values! {
+                "session_id": &session_id, "created_at": now, "updated_at": now,
+            },
+            "id",
+        )
+        .await?;
+    let plain = format!("mycic_{}", laravel::str::random(32));
+    let token_id = db::table("personal_access_tokens")
+        .insert_get_id(
+            values! {
+                "tokenable_type": r"App\Models\PortalMobileSession", "tokenable_id": mobile_id,
+                "name": "mobile", "token": hash_sanctum_token(&plain), "abilities": "[\"*\"]",
+                "created_at": now, "updated_at": now,
+            },
+            "id",
+        )
+        .await?;
+    cache::put(
+        &format!("portal-mobile-session:{session_id}"),
+        json!({
+            "campus_session_token": token,
+            "campus_user_info": user_info,
+        })
+        .to_string(),
+        Duration::from_secs(120),
+    )
+    .await?;
+    Ok(format!("Bearer {token_id}|{plain}"))
+}
+
+#[laravel::test(app = app)]
+async fn mobile_auth_uses_real_token_rows_and_logout_is_not_throttled(
+    app: Application,
+) -> Result<()> {
+    let info = campus_session(&app, "offline-test", true).await?;
+    let bearer = mobile_session("offline-test", info).await?;
+    let check = app
+        .get("/api/v1/auth/session")
+        .header("authorization", &bearer)
+        .await;
+    check
+        .assert_ok()
+        .assert_header_missing("set-cookie")
+        .assert_json_path("data.user_info.name", "Example Student")
+        .assert_json_path("data.offline", true)
+        .assert_json_path("data.realtime", Value::Null)
+        .assert_json_path("meta.campus_session_valid", true);
+    assert!(
+        check.json()["data"]["channel"]
+            .as_str()
+            .unwrap()
+            .starts_with("portal.session.")
+    );
+
+    for (prefix, status) in [("/api", 409), ("/api/v1", 429)] {
+        app.post(format!("{prefix}/auth/session/refresh"))
+            .header("authorization", &bearer)
+            .await
+            .assert_status(status);
+    }
+    app.post("/api/v1/auth/logout")
+        .header("authorization", &bearer)
+        .await
+        .assert_ok()
+        .assert_header_missing("set-cookie")
+        .assert_json_path("message", "Logout berhasil")
+        .assert_json_path("meta.campus_session_valid", false);
+    app.get("/api/auth/session")
+        .header("authorization", &bearer)
+        .await
+        .assert_status(401);
+    assert_eq!(db::table("personal_access_tokens").count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn notifications_are_owner_scoped_paged_and_writable_offline(app: Application) -> Result<()> {
+    let info = campus_session(&app, "notification-test", true).await?;
+    let bearer = mobile_session("notification-test", info).await?;
+    let owner = "student_59caf222949bf0ea";
+    let first = PortalNotification::factory()
+        .for_owner(owner)
+        .create()
+        .await?;
+    let second = PortalNotification::factory()
+        .for_owner(owner)
+        .create()
+        .await?;
+    let foreign = PortalNotification::factory()
+        .for_owner("student_other")
+        .create()
+        .await?;
+    let first_page = app
+        .get("/api/notifications?limit=1")
+        .header("authorization", &bearer)
+        .await;
+    first_page
+        .assert_ok()
+        .assert_json_path("data.unread_count", 2)
+        .assert_json_path("data.items.0.id", second.id)
+        .assert_json_path("data.items.0.is_read", false)
+        .assert_json_path("data.has_more", true)
+        .assert_json_path("data.next_before", second.id);
+    assert_eq!(
+        first_page.json()["data"]["items"].as_array().unwrap().len(),
+        1
+    );
+
+    app.get(format!("/api/v1/notifications?before={}", second.id))
+        .header("authorization", &bearer)
+        .await
+        .assert_ok()
+        .assert_json_path("data.items.0.id", first.id)
+        .assert_json_path("data.has_more", false)
+        .assert_json_path("data.next_before", Value::Null);
+
+    app.post("/api/notifications/read")
+        .header("authorization", &bearer)
+        .json(json!({"ids": [first.id, foreign.id]}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.updated", 1)
+        .assert_json_path("data.unread_count", 1);
+    app.post("/api/v1/notifications/read")
+        .header("authorization", &bearer)
+        .json(json!({"all": true, "up_to": second.id}))
+        .await
+        .assert_ok()
+        .assert_header_missing("x-ratelimit-limit")
+        .assert_json_path("data.updated", 1)
+        .assert_json_path("data.unread_count", 0);
+    assert!(
+        PortalNotification::find(foreign.id)
+            .await?
+            .unwrap()
+            .read_at
+            .is_none()
+    );
+    app.get("/api/notifications/unread-count")
+        .await
+        .assert_status(401);
+    app.get("/api/v1/notifications?limit=51")
+        .header("authorization", &bearer)
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.limit.0", "Jumlah notifikasi maksimal 50.");
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn notification_reads_adopt_rotated_owner_rows(app: Application) -> Result<()> {
+    let info = campus_session(&app, "rotated-owner-test", false).await?;
+    let bearer = mobile_session("rotated-owner-test", info).await?;
+    let current = "student_59caf222949bf0ea";
+    let former = "student_24d663a5b2acda6f";
+    let newer = PortalNotification::factory()
+        .for_owner(current)
+        .read()
+        .create()
+        .await?;
+    let duplicate = PortalNotification::factory()
+        .for_owner(former)
+        .state(move |notice, _| notice.dedupe_key(newer.dedupe_key.clone()))
+        .create()
+        .await?;
+    let older = PortalNotification::factory()
+        .for_owner(former)
+        .create()
+        .await?;
+    let device = PortalPushToken::factory()
+        .for_owner(former)
+        .create()
+        .await?;
+
+    app.get("/api/v1/notifications")
+        .header("authorization", &bearer)
+        .await
+        .assert_ok()
+        .assert_json_path("data.unread_count", 1)
+        .assert_json_path("data.items.0.id", older.id)
+        .assert_json_path("data.items.1.id", newer.id)
+        .assert_json_path("data.items.1.is_read", true);
+    assert!(PortalNotification::find(duplicate.id).await?.is_none());
+    assert_eq!(
+        PortalNotification::find(older.id)
+            .await?
+            .unwrap()
+            .owner_hash,
+        current
+    );
+    assert_eq!(
+        PortalNotification::query()
+            .filter(PortalNotification::for_owner(former))
+            .count()
+            .await?,
+        0
+    );
+    assert_eq!(
+        PortalPushToken::find(device.id).await?.unwrap().owner_hash,
+        current
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn push_devices_use_the_expo_contract_and_the_bearer_session(app: Application) -> Result<()> {
+    let info = campus_session(&app, "device-test", false).await?;
+    let bearer = mobile_session("device-test", info).await?;
+    let data = json!({
+        "token": "ExponentPushToken[synthetic_push_token]",
+        "platform": "android",
+    });
+    let response = app
+        .post("/api/v1/devices/push-token")
+        .header("authorization", &bearer)
+        .json(&data)
+        .await;
+    response
+        .assert_ok()
+        .assert_json_path("data.platform", "android");
+    assert!(response.json()["data"]["registered_at"].as_str().is_some());
+    for expected in [1, 0] {
+        app.delete("/api/devices/push-token")
+            .header("authorization", &bearer)
+            .json(&data)
+            .await
+            .assert_ok()
+            .assert_json_path("data.removed", expected);
+    }
+    Ok(())
+}

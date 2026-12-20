@@ -1,5 +1,7 @@
 pub mod errors;
 pub mod middleware;
+#[path = "controllers/portal/mod.rs"]
+pub(crate) mod portal;
 pub mod rate_limit;
 pub mod requests;
 
