@@ -109,6 +109,25 @@ async fn exam_fallback_never_grants_upload_or_uses_an_ambiguous_class(_app: Appl
     assert_eq!(merged[2]["can_upload"], true);
 }
 
+#[laravel::test(app = app)]
+async fn unpublished_attendance_uses_latest_material_for_display_only(_app: Application) {
+    use super::builder::{attendance_reference, select_attendance_material};
+    let materials = [
+        json!({"title": "Latest", "date": "10 November 2026", "meeting_number": 3}),
+        json!({"title": "Earlier", "date": "3 November 2026", "meeting_number": 2}),
+    ];
+    let (index, today) = select_attendance_material(&materials, "2026-11-17").unwrap();
+    assert_eq!(index, 0);
+    let (reference, reliable) = attendance_reference(&materials[index], 3, today);
+    assert_eq!(reference["title"], "Latest");
+    assert_eq!(reference["is_today"], false);
+    assert!(!reliable);
+    assert_eq!(
+        select_attendance_material(&materials, "2026-11-03"),
+        Some((1, true))
+    );
+}
+
 #[derive(Default)]
 struct Builder {
     calls: AtomicUsize,

@@ -656,17 +656,27 @@ impl Pages<'_> {
             let detail = self
                 .class_detail(&DatasetKey::new("class_detail", params.clone()))
                 .await?;
-            for material in entries(&detail["course_materials"]) {
-                if attendance
-                    && iso_date(material["date"].as_str().unwrap_or_default()).as_deref()
-                        != Some(&today.date().to_string())
-                {
-                    continue;
-                }
+            let materials = entries(&detail["course_materials"]);
+            let attendance_material = attendance
+                .then(|| select_attendance_material(materials, &today.date().to_string()))
+                .flatten();
+            let selected = if attendance {
+                attendance_material
+                    .as_ref()
+                    .map_or(&[][..], |(index, _)| &materials[*index..=*index])
+            } else {
+                materials
+            };
+            for material in selected {
                 let Some(key) = meeting_key(material) else {
                     continue;
                 };
-                let meeting = self.meeting_detail(&key).await?;
+                let reliable = attendance_material.is_some_and(|(_, is_today)| is_today);
+                let meeting = if !attendance || reliable {
+                    self.meeting_detail(&key).await?
+                } else {
+                    Value::Null
+                };
                 let id = &key.params["meeting_id"];
                 let course_id = &key.params["courses_id"];
                 let link = format!(
@@ -675,10 +685,21 @@ impl Pages<'_> {
                     course_id.as_str().unwrap_or_default()
                 );
                 if attendance {
+                    let index = attendance_material.expect("selected attendance material").0;
+                    let number = material_number(material, index);
+                    let (today_material, attendance_target_reliable) =
+                        attendance_reference(material, number, reliable);
+                    let Some(target) = reliable
+                        .then_some(number)
+                        .or_else(|| fallback_attendance_number(&detail))
+                    else {
+                        continue;
+                    };
                     result.push(json!({
-                        "meeting_id": id, "meeting_number": material["meeting_number"], "courses_id": course_id,
+                        "meeting_id": id, "meeting_number": target, "courses_id": course_id,
                         "meeting_url": link, "course_code": class["course_info"]["code"], "course_name": class["course_info"]["name"],
                         "attendance_info": meeting["attendance_info"], "schedule": class["schedule"],
+                        "today_material": today_material, "attendance_target_reliable": attendance_target_reliable,
                     }));
                 } else {
                     let assignment = &meeting["assignment_info"];
@@ -760,6 +781,48 @@ impl Pages<'_> {
         };
         Ok(json!({"exams": exams, "source": source, "generated_at": laravel::now().timestamp()}))
     }
+}
+
+fn material_number(material: &Value, index: usize) -> u64 {
+    scalar(&material["meeting_number"])
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(index as u64 + 1)
+}
+
+fn fallback_attendance_number(detail: &Value) -> Option<u64> {
+    let summary = &detail["attendance_info"]["summary"];
+    let held = summary["held_meetings"]
+        .as_u64()
+        .or_else(|| summary["total_meetings"].as_u64())?;
+    (held > 0).then_some(held + 1)
+}
+
+pub(super) fn select_attendance_material(
+    materials: &[Value],
+    today: &str,
+) -> Option<(usize, bool)> {
+    let date = |material: &Value| iso_date(material["date"].as_str().unwrap_or_default());
+    materials
+        .iter()
+        .position(|material| date(material).as_deref() == Some(today))
+        .map(|index| (index, true))
+        .or_else(|| {
+            materials
+                .iter()
+                .enumerate()
+                .max_by_key(|(index, material)| {
+                    (date(material), material_number(material, *index), *index)
+                })
+                .map(|(index, _)| (index, false))
+        })
+}
+
+pub(super) fn attendance_reference(material: &Value, number: u64, is_today: bool) -> (Value, bool) {
+    (
+        json!({"title": material["title"], "date": material["date"], "time": material["time"],
+        "meeting_number": number, "is_today": is_today}),
+        is_today,
+    )
 }
 
 pub(super) fn apply_exam_fallback(mut exams: Vec<Value>, classes: &[Value]) -> Vec<Value> {
