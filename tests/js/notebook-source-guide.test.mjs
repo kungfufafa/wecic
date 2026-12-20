@@ -4,7 +4,7 @@ import { viewSource } from './support/views.mjs';
 
 /**
  * The source guide on the notebook page, run as written in
- * resources/views/notebook/show/scripts/sources.blade.php and load.blade.php:
+ * resources/views/notebook/show/scripts/sources.html and load.html:
  * a source's topics as badges and its understanding questions as buttons
  * that ask about that source only, and the empty chat's starters from
  * `suggestions`. Everything the model wrote is set as text, never as HTML.

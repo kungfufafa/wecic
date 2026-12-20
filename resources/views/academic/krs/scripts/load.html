@@ -1,6 +1,6 @@
 {# KRS script, the cached first paint, the loaders with their sync handler,
     the countdowns refreshed when the day changes, and the first load. Part
-    of the DOMContentLoaded handler opened in academic/krs.blade.php: it
+    of the DOMContentLoaded handler opened in academic/krs.html: it
     shares that scope (app, esc, hosts, state and the helpers in setup). #}
             primeFromCache('/api/academic/advising', receiveAdvising, 'riwayat perwalian');
             primeFromCache('/api/academic/krs', receiveKrs, 'KRS semester ini');

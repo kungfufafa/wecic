@@ -3,7 +3,7 @@
 <!--
 CATATAN UNTUK PENGEMBANG (tidak ikut dipublikasikan):
 - Versi yang dipublikasikan adalah halaman https://wecic.rizqis.com/privasi
-  (resources/views/legal/privacy.blade.php). Dokumen ini adalah teks sumbernya.
+  (resources/views/legal/privacy.html). Dokumen ini adalah teks sumbernya.
   Jika salah satunya diubah, ubah juga yang lain beserta tanggal "Terakhir diperbarui".
 - Disusun ulang 2026-11-20 dari kode: sinkronisasi di background opt-in, persetujuan Notebook AI
   (Gemini tingkat gratis, dibagikan ke Google), hapus akun di aplikasi (DELETE /api/v1/account),

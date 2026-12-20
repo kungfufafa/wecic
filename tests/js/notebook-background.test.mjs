@@ -7,7 +7,7 @@ import { viewSource } from './support/views.mjs';
  * The notebook page re-reads itself while a source is still being read (a
  * 4 s, then 20 s poll for up to an hour) and when the background meeting
  * sync announces itself. Run as written in
- * resources/views/notebook/show.blade.php against a real PortalApp, those
+ * resources/views/notebook/show.html against a real PortalApp, those
  * re-reads must carry the background header
  * (PortalSessionMiddleware::BACKGROUND_HEADER): a notebook tab left open
  * must not keep the campus session from idling out. Opening the page is the
@@ -105,7 +105,7 @@ describe('notebook re-reads while a source is being read', () => {
         await settle();
 
         assert.equal(reads().length, 3, 'the poll keeps going while the source is still being read');
-        assert.deepEqual(reads().map(marked), [false, true, true], 'notebook/show.blade.php schedulePoll: the poll must read with the background header (cross-package request to the notebook owner)');
+        assert.deepEqual(reads().map(marked), [false, true, true], 'notebook/show.html schedulePoll: the poll must read with the background header (cross-package request to the notebook owner)');
     });
 
     it('the re-read the background meeting sync sets off is background work', async () => {

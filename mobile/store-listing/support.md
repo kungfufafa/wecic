@@ -2,7 +2,7 @@
 
 <!--
 CATATAN UNTUK PENGEMBANG (tidak ikut dipublikasikan):
-- Support URL: https://wecic.rizqis.com/bantuan (resources/views/legal/support.blade.php).
+- Support URL: https://wecic.rizqis.com/bantuan (resources/views/legal/support.html).
   Dokumen ini adalah teks sumbernya; jika salah satunya diubah, ubah juga yang lain.
 - Diperbarui 2026-11-20: sinkronisasi di background opt-in, persetujuan Notebook AI (Gemini tingkat gratis),
   hapus akun di aplikasi, dan halaman publik /privasi dan /hapus-data.

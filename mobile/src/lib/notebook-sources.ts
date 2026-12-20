@@ -10,7 +10,7 @@ import type { PickedFile } from '@/lib/pick-file';
 
 /**
  * Polling while a source is read, the web's POLL_* constants
- * (notebook/show/scripts/setup.blade.php): every 4 s, every 20 s once two
+ * (notebook/show/scripts/setup.html): every 4 s, every 20 s once two
  * minutes pass without progress, and not at all after the hour in which
  * the server marks a lost reading stalled.
  */

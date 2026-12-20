@@ -195,7 +195,18 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
             &format!("{}:sync", SnapshotStore::key(owner, key)),
             Duration::from_secs(self.config.sync.lock_ttl.max(1)),
         )?;
-        if !lock.acquire().await? {
+        if only_if_missing && self.config.sync.lock_wait > 0 {
+            if let Err(error) = lock
+                .block(Duration::from_secs(self.config.sync.lock_wait))
+                .await
+            {
+                return Err(if error.is::<cache::LockTimeout>() {
+                    SnapshotError::Busy
+                } else {
+                    error.into()
+                });
+            }
+        } else if !lock.acquire().await? {
             return Err(SnapshotError::Busy);
         }
         let outcome = async {

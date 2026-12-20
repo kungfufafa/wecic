@@ -4,7 +4,7 @@ import { viewSource } from './support/views.mjs';
 
 /**
  * The clickable mind map in Catatan, run as written in
- * resources/views/notebook/show/scripts/notes.blade.php and ask.blade.php:
+ * resources/views/notebook/show/scripts/notes.html and ask.html:
  * every node title is a button with its citations beside it, and its
  * actions ask in Chat (Jelaskan, with the parent as context and the map's
  * sources), open the quiz options with the node as focus (Latihan), or open

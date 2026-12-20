@@ -1,10 +1,10 @@
 {% from "components/toast-host.html" import toast_host %}
 <!DOCTYPE html>
-<html lang="id" data-campus-base="{{ campus_base }}">
+<html lang="id" data-campus-base="{{ campus_base|default('') }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="csrf-token" content="{{ csrf_token() }}">
+    {% block csrf_meta %}<meta name="csrf-token" content="{{ csrf_token() }}">{% endblock %}
     <title>{% block title %}{{ app_name }}{% endblock %}</title>
     <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">

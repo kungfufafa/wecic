@@ -167,7 +167,7 @@ https://wecic.rizqis.com/privasi
 ```
 32 karakter.
 
-- Halaman publik tanpa login, berbahasa Indonesia dengan ringkasan bahasa Inggris (`resources/views/legal/privacy.blade.php`, teks sumbernya juga di `privacy-policy.md`).
+- Halaman publik tanpa login, berbahasa Indonesia dengan ringkasan bahasa Inggris (`resources/views/legal/privacy.html`, teks sumbernya juga di `privacy-policy.md`).
 - Bisa dibuka dari aplikasi: Lainnya → Privasi → Kebijakan privasi, layar masuk, dan layar Izin Notebook AI.
 - Isinya mencakup data yang dikumpulkan (§4), sinkronisasi di background yang opt-in, Google Gemini tingkat gratis (dibagikan ke Google setelah persetujuan), Expo/FCM/APNs, Sentry (wilayah UE), hosting, masa simpan, cara menghapus data, dan kontak developer@rizqis.com.
 
@@ -430,7 +430,7 @@ attendance,college,university,gpa,grades,transcript,assignment,exam,schedule,cam
 ```text
 https://wecic.rizqis.com/bantuan
 ```
-32 karakter. Halaman publik (`resources/views/legal/support.blade.php`, teks sumber di `support.md`) dengan kontak developer@rizqis.com, FAQ, ringkasan bahasa Inggris, dan tautan ke kebijakan privasi serta halaman hapus data. Sesuai keputusan pemilik, kontak hanya email, tanpa alamat surat.
+32 karakter. Halaman publik (`resources/views/legal/support.html`, teks sumber di `support.md`) dengan kontak developer@rizqis.com, FAQ, ringkasan bahasa Inggris, dan tautan ke kebijakan privasi serta halaman hapus data. Sesuai keputusan pemilik, kontak hanya email, tanpa alamat surat.
 
 ### 5.6 Marketing URL (opsional)
 

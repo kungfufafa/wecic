@@ -5,8 +5,8 @@ import { viewSource } from './support/views.mjs';
 
 /**
  * Opening a citation in its source, run as written in
- * resources/views/notebook/show/scripts/ask.blade.php (the citation panel
- * with "Buka di sumber") and source-viewer.blade.php: the viewer asks for
+ * resources/views/notebook/show/scripts/ask.html (the citation panel
+ * with "Buka di sumber") and source-viewer.html: the viewer asks for
  * the window around the cited position, groups chunks under "Halaman N"
  * (or "Bagian N" without pages), highlights the cited one, and sets chunk
  * text as text, never as HTML.

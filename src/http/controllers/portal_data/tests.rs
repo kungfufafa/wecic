@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use laravel::{Application, model::create, testing::prelude::*};
 use serde_json::json;
 
@@ -70,6 +72,55 @@ async fn offline_notification_inbox_uses_the_archive_owner(app: Application) {
         .await
         .assert_ok()
         .assert_json_path("data.items.0.title", "My notification");
+}
+
+#[laravel::test(app = app)]
+async fn first_announcement_read_waits_for_an_in_progress_refresh(app: Application) {
+    let signed_in = app
+        .post("/api/auth/login")
+        .with_session(json!({"_token":"matching"}))
+        .header("x-csrf-token", "matching")
+        .json(json!({"username":"store-reviewer","password":"reviewer-fixture-password"}))
+        .await;
+    signed_in.assert_ok();
+
+    let portal = PortalData::new(&laravel::config());
+    let owner = portal.offline.owner_for_username("store-reviewer");
+    let key = DatasetKey::unparameterized("announcements");
+    let lock = laravel::cache::lock(
+        &format!(
+            "{}:sync",
+            crate::snapshots::SnapshotStore::key(&owner, &key)
+        ),
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(lock.acquire().await.unwrap());
+
+    let request = async {
+        app.get("/api/announcement")
+            .with_cookies_from(&signed_in)
+            .await
+    };
+    let complete_refresh = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let snapshot = Snapshot::new(
+            json!({"items": [{"title": "Hasil sinkronisasi"}]}),
+            laravel::now().timestamp(),
+            SnapshotSource::CampusPortal,
+        );
+        portal
+            .repository
+            .snapshots
+            .put(&owner, &key, &snapshot)
+            .await
+            .unwrap();
+        assert!(lock.release().await.unwrap());
+    };
+    let (response, ()) = tokio::join!(request, complete_refresh);
+    response
+        .assert_ok()
+        .assert_json_path("data.items.0.title", "Hasil sinkronisasi");
 }
 
 #[laravel::test(app = app)]

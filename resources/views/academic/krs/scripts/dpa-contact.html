@@ -1,5 +1,5 @@
 {# KRS script, the DPA's contact and the WhatsApp message drafted for it.
-    Part of the DOMContentLoaded handler opened in academic/krs.blade.php:
+    Part of the DOMContentLoaded handler opened in academic/krs.html:
     it shares that scope (app, esc, hosts, state and the helpers in setup). #}
             const hasContact = (dpa) => Boolean(dpa && ['name', 'phone', 'whatsapp', 'email'].some((key) => dpa[key]));
 

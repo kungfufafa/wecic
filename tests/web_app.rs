@@ -39,6 +39,7 @@ fn fixture(environment: &str) -> laravel::foundation::ApplicationBuilder {
     app::testing::configure()
         .with_envs([
             ("APP_ENV", environment),
+            ("APP_DEBUG", "false"),
             ("PORTAL_DEMO", "true"),
             ("CAMPUS_BASE_URL", "https://portal.invalid"),
             ("PORTAL_REVIEWER_USERNAME", "rejected-user"),
@@ -72,6 +73,20 @@ fn app() -> Application {
 
 fn demo_app() -> Application {
     fixture("local").create()
+}
+
+#[laravel::test(app = app)]
+async fn missing_web_url_renders_the_custom_404(app: Application) {
+    let response = app
+        .get("/missing-web-page")
+        .header("accept", "text/html")
+        .await;
+    response
+        .assert_not_found()
+        .assert_header_contains("content-type", "text/html")
+        .assert_see_html(r#"data-page="error-404""#)
+        .assert_see("Halaman tidak ditemukan")
+        .assert_see("/build/assets/web-app.js");
 }
 
 fn reviewer_app() -> Application {

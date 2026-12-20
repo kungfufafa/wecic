@@ -7,7 +7,7 @@ import { ui } from '../../resources/js/app/ui.js';
 /**
  * The Beranda re-reads it starts on its own (a snapshot still being built, a
  * new day, the tab shown again), run as written in
- * resources/views/dashboard.blade.php, with the page's own loaders, against a
+ * resources/views/dashboard.html, with the page's own loaders, against a
  * real PortalApp. Those reads carry the background header
  * (PortalSessionMiddleware::BACKGROUND_HEADER), so an open tab nobody touches
  * still idles out; the page's first load and anything the student starts

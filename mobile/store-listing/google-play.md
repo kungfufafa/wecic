@@ -80,7 +80,7 @@ Dasbor menampilkan tugas "Beri tahu kami tentang konten aplikasi Anda" dalam uru
 |---|---|
 | Privacy policy URL | `https://wecic.rizqis.com/privasi` (32 karakter) |
 
-Halaman ini sudah dibangun (`resources/views/legal/privacy.blade.php`, teks sumber di `privacy-policy.md`) dan bisa dibuka dari aplikasi (layar masuk, Lainnya → Privasi → Kebijakan privasi, layar Izin Notebook AI). Isinya sesuai syarat kebijakan User Data:
+Halaman ini sudah dibangun (`resources/views/legal/privacy.html`, teks sumber di `privacy-policy.md`) dan bisa dibuka dari aplikasi (layar masuk, Lainnya → Privasi → Kebijakan privasi, layar Izin Notebook AI). Isinya sesuai syarat kebijakan User Data:
 - Pengendali: pengembang WeCIC (perorangan), kontak privasi `developer@rizqis.com`.
 - Semua jenis data (lihat §2.6), pengamanan, masa simpan, dan cara menghapusnya.
 - Sinkronisasi di background opt-in dan mati secara bawaan. Kata sandi terenkripsi hanya disimpan setelah mahasiswa menyalakannya, dihapus saat dimatikan atau saat keluar, dan paling lama 30 hari setelah login online terakhir.

@@ -3,7 +3,7 @@ import { expect, test, type ApiMock } from './support/fixtures';
 import { answerSignedInPages } from './support/portal-data';
 
 /**
- * Pengaturan AI (resources/views/notebook/ai-settings.blade.php) with
+ * Pengaturan AI (resources/views/notebook/ai-settings.html) with
  * /api/ai-settings mocked: one decision (who answers the Notebook), only
  * that option's credentials, and a Save button that says what it does.
  */
