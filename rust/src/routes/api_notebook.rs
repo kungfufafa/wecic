@@ -7,7 +7,7 @@ use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::{portal::PortalConfig, services::SanctumConfig};
 use crate::http::controllers::notebook::{
     auth::{CampusStatus, MobileSessions},
-    consent, messages, review, settings, sources,
+    consent, messages, notebooks, review, settings, sources,
 };
 use crate::http::middleware::{
     PortalSessionMiddleware, StartPortalSession, VerifyCsrfTokenMiddleware,
@@ -55,6 +55,8 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
                     review::import,
                 );
                 route.post("/notebooks/{notebook}/notes", messages::store_note);
+                route.patch("/notebooks/{notebook}", notebooks::update);
+                route.delete("/notebooks/{notebook}", notebooks::destroy);
                 route.patch("/notebooks/{notebook}/messages/{message}", messages::update);
                 route.delete(
                     "/notebooks/{notebook}/messages/{message}",

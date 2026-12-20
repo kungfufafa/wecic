@@ -1,6 +1,7 @@
 pub(crate) mod auth;
 pub(crate) mod consent;
 pub(crate) mod messages;
+pub(crate) mod notebooks;
 pub(crate) mod review;
 pub(crate) mod settings;
 pub(crate) mod sources;

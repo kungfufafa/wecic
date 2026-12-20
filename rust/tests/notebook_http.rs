@@ -45,6 +45,78 @@ async fn seed_campus(token: &str) {
 }
 
 #[laravel::test(app = app)]
+async fn notebook_update_selects_owned_sources_and_delete_clears_course(app: Application) {
+    use laravel::db::{self, col, values};
+
+    seed_campus("notebook-campus").await;
+    let owner_key = format!("portal_owner_{}", hash_sanctum_token("notebook-campus"));
+    laravel::cache::put(&owner_key, "student_notebooks", 1.hours())
+        .await
+        .unwrap();
+    for (id, owner, kind) in [
+        (1_i64, "student_notebooks", "course"),
+        (2, "student_other", "custom"),
+        (3, "student_notebooks", "custom"),
+    ] {
+        db::table("notebooks")
+            .insert(values! {
+                "id":id, "owner_hash":owner, "kind":kind, "title":"Study notes",
+            })
+            .await
+            .unwrap();
+        db::table("notebook_sources")
+            .insert(values! {
+                "id":id, "notebook_id":id, "kind":"text", "title":"Source", "status":"ready",
+            })
+            .await
+            .unwrap();
+    }
+    db::table("notebooks")
+        .filter(col("id").eq(1_i64))
+        .update(values! {
+            "class_params":json!({"id":"x/y","dosen_id":42,"course_id":"51"}),
+        })
+        .await
+        .unwrap();
+    let session = json!({"campus_session_token":"notebook-campus","_token":"csrf"});
+    app.patch("/api/v1/notebooks/1")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .json(json!({"context_source_ids":[2]}))
+        .await
+        .assert_status(422)
+        .assert_json_path("message", "Sumber yang dipilih tidak ada di notebook ini.");
+    app.patch("/api/notebooks/1")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .json(json!({"title":"Changed","context_source_ids":[1]}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.notebook.title", "Changed")
+        .assert_json_path(
+            "data.notebook.class_url",
+            "/class/x%2Fy?dosen_id=42&course_id=51",
+        )
+        .assert_json_path("data.context_source_ids", json!([1]));
+    for (id, prefix, emptied) in [(1, "/api/v1", true), (3, "/api", false)] {
+        app.delete(format!("{prefix}/notebooks/{id}"))
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+            .await
+            .assert_ok()
+            .assert_json_path("data.emptied", emptied);
+    }
+    app.delete("/api/v1/notebooks/2")
+        .header("x-csrf-token", "csrf")
+        .with_session(session)
+        .await
+        .assert_status(404)
+        .assert_json_path("message", "Notebook tidak ditemukan.");
+    assert_eq!(db::table("notebooks").count().await.unwrap(), 2);
+    assert_eq!(db::table("notebook_sources").count().await.unwrap(), 1);
+}
+
+#[laravel::test(app = app)]
 async fn source_chunks_find_legacy_citations_and_share_the_rate_limit(app: Application) {
     use laravel::db::{self, values};
 
