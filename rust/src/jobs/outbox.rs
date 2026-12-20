@@ -262,12 +262,7 @@ impl FlushPortalOutboxJob {
             store_and_dispatch_notifications(owner_hash, &recovered_notifications).await?;
         }
 
-        let queued = PortalOutboxItem::query()
-            .filter(PortalOutboxItem::for_owner(owner_hash))
-            .filter(PortalOutboxItem::queued())
-            .order_by(PortalOutboxItem::id.asc())
-            .get()
-            .await?;
+        let queued = queued_for_flush(owner_hash).await?;
 
         let started = Instant::now();
         let budget_secs = config.outbox.flush_start_budget.max(1);
@@ -603,6 +598,17 @@ async fn submit_item(
     Ok(Submission::Portal(outcome))
 }
 
+async fn queued_for_flush(owner_hash: &str) -> laravel::Result<Vec<PortalOutboxItem>> {
+    PortalOutboxItem::query()
+        .filter(PortalOutboxItem::for_owner(owner_hash))
+        .filter(PortalOutboxItem::queued())
+        .order_by(db::raw!("deadline_at IS NULL").asc())
+        .order_by(PortalOutboxItem::deadline_at.asc())
+        .order_by(PortalOutboxItem::id.asc())
+        .get()
+        .await
+}
+
 fn payload_id(value: &Value) -> Option<u64> {
     value
         .as_u64()
@@ -743,6 +749,32 @@ mod tests {
             ])
             .refresh_database()
             .create()
+    }
+
+    #[laravel::test(app = app)]
+    async fn outbox_flush_prioritizes_deadlines_and_preserves_order_within_ties(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = laravel::now().timestamp();
+        let mut ids = Vec::new();
+        for deadline in [None, Some(600), Some(60), Some(60), None] {
+            let item = create!(PortalOutboxItem {
+                owner_hash: "deadline-test",
+                action: PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD,
+                payload: json!({}),
+                status: PortalOutboxItem::STATUS_QUEUED,
+                deadline_at: deadline.map(|seconds| now + SignedDuration::from_secs(seconds)),
+            })
+            .await?;
+            ids.push(item.id);
+        }
+        let order = queued_for_flush("deadline-test")
+            .await?
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+        assert_eq!(order, [ids[2], ids[3], ids[1], ids[0], ids[4]]);
+        Ok(())
     }
 
     #[laravel::test(app = app)]
