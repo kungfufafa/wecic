@@ -193,7 +193,7 @@ impl PortalUploadLocks {
         }
     }
 
-    pub(super) fn covering(self, window: Duration) -> Self {
+    pub(crate) fn covering(self, window: Duration) -> Self {
         let mut locks = Self::new(
             self.stale_after
                 .unsigned_abs()
