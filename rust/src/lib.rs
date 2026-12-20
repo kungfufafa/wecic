@@ -4,6 +4,7 @@ pub mod config;
 pub mod factories;
 pub mod models;
 pub mod notebook;
+pub mod notifications;
 pub mod portal;
 pub mod routes;
 pub mod testing;
