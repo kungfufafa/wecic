@@ -1,4 +1,5 @@
 use laravel::Application;
+use laravel::config::queue::{FailedJobs, Queue};
 use laravel::foundation::ApplicationBuilder;
 
 use crate::config::notebook::NotebookConfig;
@@ -6,9 +7,19 @@ use crate::config::portal::PortalConfig;
 use crate::config::services::{SanctumConfig, ServicesConfig};
 use crate::{demo, routes};
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_migrations(migrations())
         .with_config(|config, env| {
+            let mut queue = Queue::from_env(env);
+            if env.get::<String>("DB_QUEUE_FAILED_TABLE").is_none()
+                && let FailedJobs::Database(failed) = &mut queue.failed
+            {
+                failed.table = "rust_failed_jobs".into();
+            }
+            config.set(queue);
             let mut portal = PortalConfig::from_env(env);
             demo::configure_portal(config.app.env.as_str(), &mut portal);
             config.set(portal);
