@@ -265,6 +265,43 @@ async fn demo_fixtures_match_pages_ids_and_refuse_unknown_requests(app: Applicat
 }
 
 #[laravel::test(app = demo_app)]
+async fn demo_multipart_write_uses_the_portal_fixture(app: Application) {
+    let client = client(&app);
+    let params = [("courses_id", "998"), ("id", "887"), ("pertemuan", "6")];
+    let (_, form_url) = client
+        .endpoint_with_params("assignment_form", &params)
+        .unwrap();
+    let (_, submit_url) = client
+        .endpoint_with_params("assignment_submit", &params)
+        .unwrap();
+    let sessions = PortalSessionManager::new(client);
+    let (token, _) = sessions
+        .create_sandbox_session(Mode::Demo, "demo-multipart".into())
+        .await
+        .unwrap();
+    let connection = sessions.connection(&token).await.unwrap().unwrap();
+    let file = reqwest::multipart::Part::bytes(b"example".to_vec()).file_name("answer.pdf");
+    let form = reqwest::multipart::Form::new().part("data[tugas]", file);
+    connection
+        .post_multipart(
+            submit_url,
+            &form_url,
+            form,
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+    let page = connection
+        .get(form_url)
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("998-6-20990000001-demo.pdf"));
+}
+
+#[laravel::test(app = demo_app)]
 async fn demo_assignment_upload_and_delete_update_only_the_fixture(app: Application) {
     let config = app.config().section::<PortalConfig>();
     let client = client(&app);
