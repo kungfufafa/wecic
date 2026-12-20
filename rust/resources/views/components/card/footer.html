@@ -1,0 +1,7 @@
+{# The footer strip of a <x-card> (app.ui.cardFooter): actions in a row under a top border. #}
+{% macro footer(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<div {{ attrs.merge({"class": 'flex flex-wrap items-center gap-3 border-t border-border-light px-4 py-3 sm:px-5'}) }} data-slot="card-footer">
+    {{ caller() if caller is defined else slot|default("", true) }}
+</div>
+{% endmacro %}

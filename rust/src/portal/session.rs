@@ -1,5 +1,6 @@
 use super::cookies::PortalCookies;
 use super::{Credentials, PortalClient, PortalConnection, PortalError};
+use crate::demo::Mode;
 use jiff::{SignedDuration, Timestamp, ToSpan};
 use laravel::{cache, crypt};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,10 @@ pub struct PortalSession {
     encrypted_cookies: Option<String>,
     encrypted_credentials: Option<String>,
     upstream_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sandbox: Option<Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laravel_session_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +92,41 @@ impl PortalSessionManager {
             encrypted_cookies: Some(seal_cookies(&login.connection)?),
             encrypted_credentials,
             upstream_revision: 0,
+            sandbox: None,
+            laravel_session_id: None,
         };
+        self.store_new_session(session).await
+    }
+
+    pub(crate) async fn create_sandbox_session(
+        &self,
+        mode: Mode,
+        laravel_session_id: String,
+    ) -> Result<(String, PortalSession), PortalError> {
+        let now = Timestamp::now();
+        let (username, user_info) = mode.identity();
+        self.store_new_session(PortalSession {
+            username: username.to_owned(),
+            user_info,
+            login_time: now,
+            last_activity: now,
+            expires_at: self.expires_at(now),
+            upstream_checked_at: now,
+            is_active: true,
+            is_offline: false,
+            encrypted_cookies: None,
+            encrypted_credentials: None,
+            upstream_revision: 0,
+            sandbox: Some(mode),
+            laravel_session_id: Some(laravel_session_id),
+        })
+        .await
+    }
+
+    async fn store_new_session(
+        &self,
+        session: PortalSession,
+    ) -> Result<(String, PortalSession), PortalError> {
         let token = hex::encode(rand::random::<[u8; 32]>());
         cache::put(&self.key(&token), &session, self.session_ttl())
             .await
@@ -122,6 +161,9 @@ impl PortalSessionManager {
         };
         if stale_state(&session, Timestamp::now()).is_some() {
             return Ok(None);
+        }
+        if let Some(mode) = session.sandbox {
+            return self.client.sandbox_connection(mode).map(Some);
         }
         Ok(self
             .open_connection(&session)?
@@ -187,6 +229,14 @@ impl PortalSessionManager {
     }
 
     pub async fn destroy_session(&self, token: &str) -> Result<bool, PortalError> {
+        self.remove_session(token, true).await
+    }
+
+    pub(crate) async fn destroy_session_locally(&self, token: &str) -> Result<bool, PortalError> {
+        self.remove_session(token, false).await
+    }
+
+    async fn remove_session(&self, token: &str, logout: bool) -> Result<bool, PortalError> {
         let key = self.key(token);
         let lock = cache::lock(&format!("{key}:lock"), LOCK_SECONDS.seconds())
             .map_err(|_| PortalError::SessionStorage)?;
@@ -204,7 +254,8 @@ impl PortalSessionManager {
         let Some(session) = stored else {
             return Ok(false);
         };
-        if session.is_active
+        if logout
+            && session.is_active
             && !session.is_offline
             && let Ok(Some(connection)) = self.open_connection(&session)
         {

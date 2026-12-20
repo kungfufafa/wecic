@@ -1,0 +1,38 @@
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/section.html" import section %}
+{% from "components/skeleton.html" import skeleton %}
+{# "Hari ini": today's classes as a vertical timeline, with their attendance
+    (filled by scripts/today). The heading row carries
+    #dashboard-today-date, which the script fills, as does the title
+    ("Jadwal Kamis" while the snapshot is still a day old). #}
+{% set section_aside %}
+        <span class="text-xs text-ink-muted" id="dashboard-today-date"></span>
+    {% endset %}
+{% call section(title="Hari ini", titleId="dashboard-today-title", headingClass="", attrs={"class": "min-w-0", "data-dashboard-widget": "today"}, aside=section_aside, asideAttrs={"class": "mb-3 flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1", "data-slot": "section-heading"}) %}
+
+    <div id="dashboard-today-notice"></div>
+    <div id="dashboard-class-summary" aria-busy="true">
+        <div class="flex flex-col" aria-hidden="true">
+            {% for i in range(2) %}
+                <div class="relative flex gap-3 pb-5 last:pb-0">
+                    <div class="flex w-10 shrink-0 justify-end pt-0.5 sm:w-12">{{ skeleton(attrs={"class": "h-3.5 w-9"}) }}</div>
+                    <div class="relative flex w-3 shrink-0 justify-center">
+                        <span class="mt-1.5 size-2.5 rounded-full bg-border"></span>
+                        {% if i == 0 %}
+                            <span class="absolute top-4 -bottom-5 w-px bg-border"></span>
+                        {% endif %}
+                    </div>
+                    {% call card(attrs={"class": "min-w-0 flex-1"}) %}
+                        {% call card_body(attrs={"class": "flex flex-col gap-3"}) %}
+                            {{ skeleton(attrs={"class": "h-3.5 w-1/3"}) }}
+                            {{ skeleton(attrs={"class": "h-5 w-2/3"}) }}
+                            {{ skeleton(attrs={"class": "h-3.5 w-1/2"}) }}
+                        {% endcall %}
+                    {% endcall %}
+                </div>
+            {% endfor %}
+        </div>
+        <span class="sr-only">Memuat jadwal hari ini…</span>
+    </div>
+{% endcall %}

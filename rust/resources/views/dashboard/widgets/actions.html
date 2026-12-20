@@ -1,0 +1,25 @@
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/section.html" import section %}
+{% from "components/skeleton.html" import skeleton %}
+{# "Pusat tindakan": what needs the student now (filled by scripts/action-center).
+    The script writes the number of items into #dashboard-actions-count, the
+    muted count after the title ("Pusat tindakan · 3"); empty, it hides. #}
+{% set section_count %}{% endset %}
+{% call section(title="Pusat tindakan", titleId="dashboard-actions-title", attrs={"class": "min-w-0", "data-dashboard-widget": "actions"}, count=section_count, countAttrs={"id": "dashboard-actions-count"}) %}
+
+    <div id="dashboard-actions" aria-busy="true">
+        {% call card() %}
+            {% call card_body(attrs={"class": "flex flex-col divide-y divide-border-light", "aria-hidden": "true"}) %}
+                {% for i in range(3) %}
+                    <div class="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
+                        {{ skeleton(attrs={"class": "h-4 w-20"}) }}
+                        {{ skeleton(attrs={"class": "h-4 w-3/4"}) }}
+                        {{ skeleton(attrs={"class": "h-3 w-1/2"}) }}
+                    </div>
+                {% endfor %}
+            {% endcall %}
+        {% endcall %}
+        <span class="sr-only">Memuat pusat tindakan…</span>
+    </div>
+{% endcall %}

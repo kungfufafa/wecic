@@ -1,0 +1,122 @@
+{% extends "layouts/app.html" %}
+{% from "components/alert.html" import alert %}
+{% from "components/button.html" import button %}
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/page-header.html" import page_header %}
+{% from "components/section.html" import section %}
+{% from "components/table/index.html" import table %}
+{% from "components/table/th.html" import th as table_th %}
+{% set route_name = "archive.print" %}
+
+{% block title %}Bukti arsip {{ label }}{% endblock %}
+{% block page_id %}archive-print{% endblock %}
+{% set hide_status_strip = true %}
+
+{% set statusLabels = {
+    "trusted": "Terpercaya",
+    "suspect": "Janggal (ditahan)",
+    "rejected": "Ditolak mahasiswa",
+    "dismissed": "Sempat janggal",
+} %}
+{% set userInfo = session("campus_user_info") %}
+{% set studentName = (userInfo.name if userInfo.name is defined and userInfo.name is not none else userInfo.nama|default(none)) if userInfo is mapping else none %}
+{% set studentId = (userInfo.student_id if userInfo.student_id is defined and userInfo.student_id is not none else (userInfo.nim if userInfo.nim is defined and userInfo.nim is not none else userInfo.username|default(none))) if userInfo is mapping else none %}
+{% set rowClass = 'break-inside-avoid [&:last-child>td]:border-b-0' %}
+{% set cellClass = 'border-b border-border-light px-4 py-2.5 text-sm' %}
+{% macro formatMoment(moment) %}
+    {%- if moment -%}
+        {%- set zone = app_timezone|default("Asia/Jakarta") -%}
+        {%- set months = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"] -%}
+        {{- moment|date("%-d", tz=zone) }} {{ months[(moment|date("%m", tz=zone)|int) - 1] }} {{ moment|date("%Y, %H:%M", tz=zone) -}}
+    {%- else -%}
+        –
+    {%- endif -%}
+{% endmacro %}
+
+{% block content %}
+    <article class="mx-auto flex max-w-3xl flex-col gap-6">
+        {% set page_header_actions %}
+                {% call button(attrs={"onclick": "window.print()"}) %}
+                    <svg xmlns="http://www.w3.org/2000/svg" class="size-4 shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 17h2a2 2 0 0 0 2 -2v-4a2 2 0 0 0 -2 -2h-14a2 2 0 0 0 -2 2v4a2 2 0 0 0 2 2h2" /><path d="M17 9v-4a2 2 0 0 0 -2 -2h-6a2 2 0 0 0 -2 2v4" /><path d="M7 15a2 2 0 0 1 2 -2h6a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-6a2 2 0 0 1 -2 -2z" /></svg>
+                    Cetak / simpan PDF
+                {% endcall %}
+            {% endset %}
+        {{ page_header(eyebrow="Bukti arsip WeCIC", title=label ~ ((' · ' ~ version.subject if version.subject else '')), subtitle="Salinan data yang ditampilkan portal kampus kepada mahasiswa, disimpan otomatis oleh WeCIC.", attrs={"class": "mb-0!"}, actions=page_header_actions, actionsAttrs={"class": "print:hidden"}) }}
+
+        {% call card(as="section", attrs={"class": "break-inside-avoid"}) %}
+            {% call card_body() %}
+                <dl class="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2 print:grid-cols-2">
+                    {% if studentName %}
+                        <div><dt class="text-xs text-ink-subtle">Nama</dt><dd class="font-medium text-ink">{{ studentName }}</dd></div>
+                    {% endif %}
+                    {% if studentId %}
+                        <div><dt class="text-xs text-ink-subtle">NIM</dt><dd class="font-mono font-medium text-ink">{{ studentId }}</dd></div>
+                    {% endif %}
+                    <div><dt class="text-xs text-ink-subtle">Status versi</dt><dd class="font-medium text-ink">{{ statusLabels[version.status]|default(version.status) }}</dd></div>
+                    <div><dt class="text-xs text-ink-subtle">Terlihat</dt><dd class="font-medium text-ink tabular-nums">{{ version.seen_count }} kali sinkronisasi</dd></div>
+                    <div><dt class="text-xs text-ink-subtle">Pertama terlihat di portal</dt><dd class="font-medium text-ink tabular-nums">{{ formatMoment(version.first_seen_at|default(none)) }}</dd></div>
+                    <div><dt class="text-xs text-ink-subtle">Terakhir terlihat di portal</dt><dd class="font-medium text-ink tabular-nums">{{ formatMoment(version.last_seen_at|default(none)) }}</dd></div>
+                    <div><dt class="text-xs text-ink-subtle">Dicetak</dt><dd class="font-medium text-ink tabular-nums">{{ formatMoment(printed_at|default(none)) }}</dd></div>
+                    <div><dt class="text-xs text-ink-subtle">Kode versi</dt><dd class="break-all font-mono text-xs text-ink">#{{ version.id }} · {{ version.content_hash[:16] }}</dd></div>
+                </dl>
+            {% endcall %}
+        {% endcall %}
+
+        {% if version.findings %}
+            {% call alert(tone="warning", icon=true, attrs={"class": "break-inside-avoid"}) %}
+                <h2 class="font-semibold text-ink">Perubahan janggal yang terdeteksi</h2>
+                <ul class="mt-1 flex list-disc flex-col gap-1 ps-5">
+                    {% for finding in version.findings %}
+                        <li>{{ finding['message']|default('') }}</li>
+                    {% endfor %}
+                </ul>
+            {% endcall %}
+        {% endif %}
+
+        {% if baseline %}
+            {% call section(title='Perbedaan dengan versi ' ~ formatMoment(baseline.first_seen_at|default(none)), titleId="archive-print-diff-title", headingClass="", attrs={"class": "flex flex-col gap-3"}) %}
+                {% if diff['changes'] == [] %}
+                    <p class="text-sm text-ink-subtle">Tidak ada perbedaan isi.</p>
+                {% else %}
+                    {% if diff['truncated'] %}
+                        <p class="text-sm text-ink-muted" data-diff-truncated>Menampilkan {{ diff.changes|length }} dari {{ diff['total'] }} perubahan. Isi lengkap versi ini ada di bagian berikutnya dan di berkas JSON arsip.</p>
+                    {% endif %}
+                    {% call table(wrapClass="print:overflow-visible") %}
+                        <thead>
+                            <tr>
+                                {% call table_th() %}Bagian{% endcall %}
+                                {% call table_th() %}Sebelumnya{% endcall %}
+                                {% call table_th() %}Versi ini{% endcall %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in diff['changes'] %}
+                                <tr class="{{ rowClass }}">
+                                    <td class="{{ cellClass }} align-top">{{ row['path'] }}</td>
+                                    <td class="{{ cellClass }} align-top">{{ (row.old if row.old is defined and row.old is not none else '–') }}</td>
+                                    <td class="{{ cellClass }} align-top">{{ (row.new if row.new is defined and row.new is not none else '–') }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    {% endcall %}
+                {% endif %}
+            {% endcall %}
+        {% endif %}
+
+        {% call section(title="Isi lengkap versi ini", titleId="archive-print-entries-title", headingClass="", attrs={"class": "flex flex-col gap-3"}) %}
+            {% call table(wrapClass="print:overflow-visible") %}
+                <tbody>
+                    {% for entry in entries['changes'] %}
+                        <tr class="{{ rowClass }}">
+                            <td class="{{ cellClass }} w-1/2 align-top text-ink-subtle">{{ entry['path'] }}</td>
+                            <td class="{{ cellClass }} align-top break-words">{{ entry['new'] }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            {% endcall %}
+        {% endcall %}
+
+        <p class="text-xs leading-relaxed text-ink-subtle">Dokumen ini dibuat oleh WeCIC dari arsip pribadi mahasiswa. WeCIC bukan sistem resmi kampus; cocokkan dengan bagian akademik atau keuangan bila diperlukan.</p>
+    </article>
+{% endblock %}

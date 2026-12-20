@@ -1,6 +1,7 @@
 pub mod errors;
 pub mod middleware;
 pub mod rate_limit;
+pub mod requests;
 
 use laravel::foundation::ApplicationBuilder;
 

@@ -1,0 +1,7 @@
+{# A dialog's content (app.ui.modalBody). #}
+{% macro body(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<div {{ attrs.merge({"class": 'px-4 py-4 sm:px-5'}) }}>
+    {{ caller() if caller is defined else slot|default("", true) }}
+</div>
+{% endmacro %}

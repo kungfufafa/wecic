@@ -2,6 +2,7 @@ use super::cookies::PortalCookies;
 use super::login_html::LoginHtml;
 use super::{PortalError, PortalUrlGuard};
 use crate::config::portal::PortalConfig;
+use crate::demo::Mode;
 use regex::Regex;
 use reqwest::header::{
     ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, HeaderMap, HeaderValue, LOCATION, ORIGIN, REFERER,
@@ -25,6 +26,7 @@ pub struct PortalClient {
     pub(super) config: Arc<PortalConfig>,
     guard: PortalUrlGuard,
     configure_transport: Arc<dyn Fn(ClientBuilder) -> ClientBuilder + Send + Sync>,
+    sandbox: Option<Mode>,
 }
 
 #[derive(Clone)]
@@ -32,6 +34,8 @@ pub struct PortalConnection {
     http: Client,
     guard: PortalUrlGuard,
     pub(super) cookies: Arc<PortalCookies>,
+    config: Arc<PortalConfig>,
+    sandbox: Option<Mode>,
 }
 
 pub struct LoginResult {
@@ -40,6 +44,12 @@ pub struct LoginResult {
 }
 
 impl PortalClient {
+    #[cfg(test)]
+    pub(crate) fn for_mock_server(config: PortalConfig) -> Self {
+        let guard = PortalUrlGuard::parse(&config.base_url).unwrap();
+        Self::with_guard(config, guard).configure_transport(|builder| builder.no_proxy())
+    }
+
     pub fn new(config: PortalConfig) -> Result<Self, PortalError> {
         let guard = PortalUrlGuard::new(&config)?;
         Ok(Self::with_guard(config, guard))
@@ -54,15 +64,28 @@ impl PortalClient {
     }
 
     pub(super) fn with_guard(config: PortalConfig, guard: PortalUrlGuard) -> Self {
+        let sandbox = Mode::current();
         Self {
             config: Arc::new(config),
             guard,
             configure_transport: Arc::new(|builder| builder),
+            sandbox,
         }
     }
 
     pub fn guard(&self) -> &PortalUrlGuard {
         &self.guard
+    }
+
+    pub(crate) fn request_chain_timeout(
+        &self,
+        starts_with_write: bool,
+        timeout: Option<Duration>,
+    ) -> Duration {
+        let requests = REDIRECT_LIMIT as u32 + 1 + u32::from(starts_with_write);
+        timeout
+            .unwrap_or_else(|| Duration::from_secs(self.config.request_timeout))
+            .saturating_mul(requests)
     }
 
     pub fn endpoint(&self, name: &str) -> Result<(Method, Url), PortalError> {
@@ -123,7 +146,56 @@ impl PortalClient {
             http,
             guard: self.guard.clone(),
             cookies,
+            config: self.config.clone(),
+            sandbox: Mode::current().or(self.sandbox),
         })
+    }
+
+    pub fn endpoint_with_params(
+        &self,
+        name: &str,
+        params: &[(&str, &str)],
+    ) -> Result<(Method, Url), PortalError> {
+        let endpoint = self
+            .config
+            .endpoints
+            .get(name)
+            .ok_or(PortalError::InvalidConfiguration)?;
+        let method = endpoint
+            .method
+            .parse()
+            .map_err(|_| PortalError::InvalidConfiguration)?;
+        let mut url = Url::parse(&endpoint.url).map_err(|_| PortalError::InvalidConfiguration)?;
+        self.guard.assert_allowed(&url)?;
+        let mut query: BTreeMap<String, String> = if endpoint.default_query.is_empty() {
+            url.query_pairs().into_owned().collect()
+        } else {
+            endpoint.default_query.clone()
+        };
+        query.extend(
+            params
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        query.retain(|_, value| !value.is_empty());
+        if endpoint
+            .required_params
+            .iter()
+            .any(|name| !query.contains_key(name))
+        {
+            return Err(PortalError::InvalidConfiguration);
+        }
+        url.set_query(None);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        Ok((method, url))
+    }
+
+    pub(super) fn sandbox_connection(&self, mode: Mode) -> Result<PortalConnection, PortalError> {
+        let mut connection = self.connect(PortalCookies::default())?;
+        connection.sandbox = Some(mode);
+        Ok(connection)
     }
 
     pub async fn login(&self, username: &str, password: &str) -> Result<LoginResult, PortalError> {
@@ -223,6 +295,78 @@ impl PortalClient {
 }
 
 impl PortalConnection {
+    pub async fn post_form(
+        &self,
+        url: Url,
+        referer: &Url,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<Response, PortalError> {
+        let request = self.http.post(url).form(fields);
+        self.send_write(request, referer).await
+    }
+
+    pub async fn post_multipart(
+        &self,
+        url: Url,
+        referer: &Url,
+        form: reqwest::multipart::Form,
+        timeout: Duration,
+    ) -> Result<Response, PortalError> {
+        let request = self.http.post(url).multipart(form).timeout(timeout);
+        self.send_write(request, referer).await
+    }
+
+    async fn send_write(
+        &self,
+        builder: reqwest::RequestBuilder,
+        referer: &Url,
+    ) -> Result<Response, PortalError> {
+        self.guard.assert_allowed(referer)?;
+        let request = builder
+            .header(REFERER, referer.as_str())
+            .header(ORIGIN, referer.origin().ascii_serialization())
+            .build()
+            .map_err(|_| PortalError::InvalidConfiguration)?;
+        self.guard.assert_allowed(request.url())?;
+        if let Some(mode) = Mode::current().or(self.sandbox) {
+            return mode.respond(&self.config, &self.guard, &request).await;
+        }
+        let timeout = request.timeout().copied();
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|_| PortalError::Connection)?;
+        let status = response.status();
+        if status.is_redirection() {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .ok_or(PortalError::InvalidResponse)?;
+            let url = self.guard.resolve(
+                location.to_str().map_err(|_| PortalError::InvalidUrl)?,
+                response.url(),
+            )?;
+            if !matches!(
+                status,
+                StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+            ) {
+                return Err(PortalError::InvalidResponse);
+            }
+            let mut request = self
+                .http
+                .get(url)
+                .header(REFERER, response.url().as_str())
+                .build()
+                .map_err(|_| PortalError::InvalidConfiguration)?;
+            *request.timeout_mut() = timeout;
+            return self.send(request, false).await;
+        }
+        response
+            .error_for_status()
+            .map_err(|_| PortalError::Connection)
+    }
+
     pub async fn get(&self, url: Url) -> Result<Response, PortalError> {
         self.request(Method::GET, url, None).await
     }
@@ -260,6 +404,9 @@ impl PortalConnection {
                     != Some(request.url())
             {
                 return Err(PortalError::InvalidUrl);
+            }
+            if let Some(mode) = Mode::current().or(self.sandbox) {
+                return mode.respond(&self.config, &self.guard, &request).await;
             }
             let previous = request
                 .try_clone()
