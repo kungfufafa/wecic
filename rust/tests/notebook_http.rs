@@ -45,6 +45,69 @@ async fn seed_campus(token: &str) {
 }
 
 #[laravel::test(app = app)]
+async fn source_chunks_find_legacy_citations_and_share_the_rate_limit(app: Application) {
+    use laravel::db::{self, values};
+
+    seed_campus("chunks-campus").await;
+    let owner_key = format!("portal_owner_{}", hash_sanctum_token("chunks-campus"));
+    laravel::cache::put(&owner_key, "student_chunks", 1.hours())
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {"id": 1_i64, "owner_hash": "student_chunks", "title": "Study notes"})
+        .await
+        .unwrap();
+    db::table("notebook_sources")
+        .insert(values! {"id": 1_i64, "notebook_id": 1_i64, "kind": "text", "title": "Source", "status": "ready"})
+        .await.unwrap();
+    db::table("notebook_messages")
+        .insert(values! {
+            "id": 1_i64, "notebook_id": 1_i64, "role": "assistant", "content": "The answer",
+            "citations": json!([{"n":1,"source_id":1,"excerpt":"Chunk 20…"}]),
+        })
+        .await
+        .unwrap();
+    for i in 0_i64..55 {
+        db::table("notebook_chunks").insert(values! {
+            "notebook_id": 1_i64, "notebook_source_id": 1_i64, "position": i, "content": format!("Chunk {i}"),
+        }).await.unwrap();
+    }
+    let path = "/notebooks/1/sources/1/chunks";
+    let session = json!({"campus_session_token":"chunks-campus"});
+    app.get(format!("/api{path}?n=1"))
+        .with_session(session.clone())
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors.message.0",
+            "Kirim id pesan bersama nomor rujukannya.",
+        );
+    app.get(format!("/api/v1{path}?message=1&n=1"))
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.around", 20)
+        .assert_json_path("data.chunks.0.position", 5)
+        .assert_json_path("data.has_before", true)
+        .assert_json_path("data.has_after", true);
+    for _ in 0..18 {
+        app.get(format!("/api{path}"))
+            .with_session(session.clone())
+            .await
+            .assert_ok();
+    }
+    app.get(format!("/api/v1{path}"))
+        .with_session(session)
+        .await
+        .assert_status(429)
+        .assert_json_path("status", "error")
+        .assert_json_path(
+            "message",
+            "Terlalu sering mencoba. Coba lagi dalam 1 menit.",
+        );
+}
+
+#[laravel::test(app = app)]
 async fn notes_copy_text_and_quiz_practice_scores_server_side(app: Application) {
     use laravel::db::{self, values};
 

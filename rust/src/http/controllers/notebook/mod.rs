@@ -3,6 +3,7 @@ pub(crate) mod consent;
 pub(crate) mod messages;
 pub(crate) mod review;
 pub(crate) mod settings;
+pub(crate) mod sources;
 
 use laravel::http::{Json, Request, Response};
 use laravel::time::Timestamp;

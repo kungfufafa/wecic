@@ -7,7 +7,7 @@ use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::{portal::PortalConfig, services::SanctumConfig};
 use crate::http::controllers::notebook::{
     auth::{CampusStatus, MobileSessions},
-    consent, messages, review, settings,
+    consent, messages, review, settings, sources,
 };
 use crate::http::middleware::{
     PortalSessionMiddleware, StartPortalSession, VerifyCsrfTokenMiddleware,
@@ -60,6 +60,12 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
                     "/notebooks/{notebook}/messages/{message}",
                     messages::destroy,
                 );
+                route
+                    .get(
+                        "/notebooks/{notebook}/sources/{source}/chunks",
+                        sources::chunks,
+                    )
+                    .middleware(PortalRateLimiter::NotebookSources);
             });
     }
 }
