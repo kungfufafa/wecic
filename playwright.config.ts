@@ -1,17 +1,19 @@
 import { defineConfig } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 
 /**
  * Browser tests (`npm run test:e2e`, which runs `npm run build` first). They
  * run in the installed Google Chrome (nothing is downloaded) against
- * `php artisan serve` in the e2e environment (.env.e2e, bootstrap/e2e.php):
+ * the Rust server in the isolated .env.e2e environment:
  * every /api/* request is mocked in the browser, the server never reaches
- * the campus portal, and routes/e2e.php signs a fake student in. The pages
+ * the campus portal, and the e2e routes sign a fake student in. The pages
  * run the built bundle (public/build); tests/e2e/support/global-setup.ts
  * stops the run when it is older than its sources.
  */
 export default defineConfig({
     testDir: 'tests/e2e',
-    outputDir: 'storage/framework/testing/e2e',
+    outputDir: 'test-results/e2e',
     globalSetup: './tests/e2e/support/global-setup.ts',
     fullyParallel: false,
     workers: 1,
@@ -22,6 +24,7 @@ export default defineConfig({
     use: {
         baseURL: 'http://127.0.0.1:8000',
         channel: 'chrome',
+        launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROME_PATH },
         headless: true,
         locale: 'id-ID',
         timezoneId: 'Asia/Jakarta',
@@ -31,10 +34,10 @@ export default defineConfig({
         trace: 'retain-on-failure',
     },
     webServer: {
-        command: 'php artisan serve --host=127.0.0.1 --port=8000',
+        command: 'cargo run --locked -- serve --host 127.0.0.1 --port 8000',
         url: 'http://127.0.0.1:8000/up',
-        env: { APP_ENV: 'e2e' },
-        reuseExistingServer: true,
-        timeout: 60_000,
+        env: parseEnv(readFileSync(new URL('./.env.e2e', import.meta.url), 'utf8')),
+        reuseExistingServer: false,
+        timeout: 180_000,
     },
 });

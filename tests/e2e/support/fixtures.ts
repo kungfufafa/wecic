@@ -232,13 +232,13 @@ export const test = base.extend<Fixtures>({
 
     /**
      * Every socket goes to the fake Reverb, never to a server; private
-     * channels are signed without the server (/broadcasting/auth).
+     * channels are signed without the server (/api/broadcasting/auth).
      */
     reverb: [async ({ context }, use) => {
         const reverb = new FakeReverb();
 
         await context.routeWebSocket(() => true, (route) => reverb.accept(route));
-        await context.route((url) => isApp(url) && url.pathname === '/broadcasting/auth', (route) => route.fulfill({
+        await context.route((url) => isApp(url) && url.pathname === '/api/broadcasting/auth', (route) => route.fulfill({
             status: 200,
             json: { auth: 'e2e-key:e2e-signature' },
         }));

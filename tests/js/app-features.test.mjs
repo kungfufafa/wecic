@@ -75,7 +75,7 @@ describe('PortalApp features', () => {
         const { PortalApp } = await load();
         const views = new URL('../../resources/views/', import.meta.url);
         const sources = [
-            ...readdirSync(views, { recursive: true }).filter((file) => String(file).endsWith('.blade.php')).map((file) => readFileSync(new URL(String(file), views), 'utf8')),
+            ...readdirSync(views, { recursive: true }).filter((file) => String(file).endsWith('.html')).map((file) => readFileSync(new URL(String(file), views), 'utf8')),
             ...featureFiles.map((file) => readFileSync(new URL(file, featureDirectory), 'utf8')),
             entry,
         ];

@@ -1,5 +1,7 @@
 # Peta Fitur Portal Mahasiswa untuk MyCIC
 
+> Catatan historis: referensi kode dan status cakupan di bawah berasal dari backend sebelum migrasi. Lihat [arsitektur saat ini](architecture.md) untuk implementasi Rust.
+
 Dokumen ini memetakan semua fitur Portal Mahasiswa resmi (`https://my.cic.ac.id/portal/mahasiswa/`) dan SIPANDAI (`/portal/sipandai/`) yang bisa dijangkau darinya, lalu membandingkannya dengan yang sudah ada di MyCIC. Tujuannya satu: semua fitur portal bisa dipakai lewat MyCIC dengan pengalaman yang lebih cepat, jelas, dan ramah HP. Untuk setiap fitur ada URL dan parameternya, data yang tersedia, aksi, bukti cakupan di kode, rancangan UX, dan resep implementasi.
 
 - **Sumber**: crawl read-only pada **2026-10-20** dengan sesi satu mahasiswa aktif. Semua halaman dibuka lewat `GET`. Tidak ada form yang di-submit, dan tidak ada data yang diubah atau dihapus. Satu-satunya `POST` adalah endpoint AJAX katalog SKKM, yang hanya membaca data.

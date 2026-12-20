@@ -49,10 +49,10 @@ Cara membaca:
 | # | Butir | Kenapa | Yang harus dilakukan |
 |---|---|---|---|
 | H1 | **Risiko Content Rights dan merek (5.2.1, 5.2.2, 4.1)** | Tidak ada izin kampus. WeCIC masuk ke my.cic.ac.id dan menampilkan datanya. Nama "WeCIC" memuat "CIC", dan warna aksen aplikasi (`#0352A1`) masih biru kampus. Apple boleh meminta bukti otorisasi kapan saja | Disclaimer unofficial sudah ada di aplikasi, halaman web, dan baris pertama deskripsi. Jangan pakai logo kampus di ikon atau screenshot. Jawab Content Rights dengan jujur (§2.4). **TODO (keputusan pemilik):** terima risiko penolakan, atau ganti nama dan warna. Risiko ini tidak bisa diselesaikan lewat kode |
-| H2 | **Kredensial reviewer di produksi** | Mode reviewer mati selama env kosong | Isi `PORTAL_REVIEWER_USERNAME` (bukan angka saja) dan `PORTAL_REVIEWER_PASSWORD` (panjang, acak) di `.env` produksi, jalankan `php artisan config:cache`, pastikan `tests/Fixtures/portal` ikut ter-deploy, lalu salin keduanya ke App Review Information (§6). Jangan tulis password di repo |
+| H2 | **Kredensial reviewer di produksi** | Mode reviewer mati selama env kosong | Isi `PORTAL_REVIEWER_USERNAME` (bukan angka saja) dan `PORTAL_REVIEWER_PASSWORD` (panjang, acak) di `.env` produksi, pastikan `tests/fixtures/portal` ikut ter-deploy, lalu salin keduanya ke App Review Information (§6). Jangan tulis password di repo |
 | H3 | **Push di build toko** | `extra.eas.projectId` belum ada di app.json, jadi token push Expo tidak bisa dibuat | Jalankan `eas init` di `mobile/` (perlu login akun Expo). Di iOS, biarkan EAS membuat APNs key saat `eas build`, lalu pastikan entitlement `aps-environment` bernilai production |
 | H4 | **Screenshot asli** (4f) | 2.3.3: screenshot harus menampilkan aplikasi yang sedang dipakai. File di `assets/app-store/` masih placeholder | Ambil 6 tangkapan sesuai `raw/README.md` (paling aman memakai akun reviewer, karena datanya sudah data contoh), lalu jalankan ulang `node mobile/store-listing/tools/generate-assets.mjs` |
-| H5 | **Deploy server** | Fitur baru butuh migrasi | `php artisan migrate` (tabel `notebook_ai_consents`, kolom opt-in sinkronisasi), `npm run build`, `config:cache`. Pastikan HTTPS dan Reverb `wss` |
+| H5 | **Deploy server** | Fitur baru butuh migrasi | Ikuti [panduan deployment Rust](../../DEPLOYMENT.md) untuk build dan migrasi. Pastikan HTTPS dan Soketi `wss` |
 | H6 | **Prebuild ulang** | Folder `ios/` dan `android/` lokal sudah basi | Pakai build EAS cloud, atau `npx expo prebuild --clean` sebelum build lokal |
 | H7 | **Konfirmasi klaim kebijakan privasi** | Beberapa angka belum punya sumber di repo | Retensi Sentry 90 hari (cek paket Sentry), log server 14 hari (produksi harus `LOG_STACK=daily` dengan `LOG_DAILY_DAYS=14`), nama dan negara penyedia hosting |
 
@@ -482,7 +482,7 @@ Akun yang dipakai adalah **mode reviewer** di server produksi (keputusan pemilik
 
 Yang perlu diketahui tentang mode reviewer sebelum submit:
 
-- Login dengan username reviewer dan password yang benar membuka sesi `store-reviewer` yang dijawab dari fixture di `tests/Fixtures/portal` (Mahasiswa Contoh, NIM 20990000001). Portal kampus tidak pernah dihubungi.
+- Login dengan username reviewer dan password yang benar membuka sesi `store-reviewer` yang dijawab dari fixture di `tests/fixtures/portal` (Mahasiswa Contoh, NIM 20990000001). Portal kampus tidak pernah dihubungi.
 - Password yang salah ditolak (401) tanpa menghubungi portal. Akun mahasiswa lain berjalan seperti biasa.
 - Aksi tulis (absensi, unggah tugas atau ujian, ganti kata sandi) dan unduhan berkas tidak punya fixture, jadi aplikasi menampilkan "portal tidak dapat diakses". Ini dijelaskan di Notes.
 - Sinkronisasi di background tidak bisa dinyalakan untuk akun ini (409, `available: false`), dan tidak ada password atau hash yang disimpan.
@@ -595,8 +595,8 @@ Diperiksa 2026-11-20. Folder `ios/` dan `android/` dibuat ulang oleh prebuild, j
 
 **Akun dan server**
 - [x] Mode reviewer dibangun (2026-11-20)
-- [ ] `PORTAL_REVIEWER_USERNAME` dan `PORTAL_REVIEWER_PASSWORD` terisi di produksi, `config:cache`, fixture ter-deploy, dan login reviewer dicoba dari build produksi (H2)
-- [ ] Server produksi HTTPS menyala, migrasi dijalankan, dan Reverb memakai `wss` (H5)
+- [ ] `PORTAL_REVIEWER_USERNAME` dan `PORTAL_REVIEWER_PASSWORD` terisi di produksi, fixture ter-deploy, dan login reviewer dicoba dari build produksi (H2)
+- [ ] Server produksi HTTPS menyala, migrasi dijalankan, dan Soketi memakai `wss` (H5)
 
 **Fitur di aplikasi**
 - [x] Layar persetujuan Gemini di Notebook AI, dengan opsi menolak dan menarik izin (3)

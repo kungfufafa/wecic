@@ -38,7 +38,7 @@ function checkout({ built = true } = {}) {
         'resources/js/app.js',
         'resources/js/lib/attendance.js',
         'resources/css/app.css',
-        'resources/views/layouts/app.blade.php',
+        'resources/views/layouts/app.html',
         'vite.config.js',
         'package-lock.json',
         'tests/e2e/login.spec.ts',
@@ -78,7 +78,7 @@ describe('assertFreshBuild', () => {
         'resources/js/app.js',
         'resources/js/lib/attendance.js',
         'resources/css/app.css',
-        'resources/views/layouts/app.blade.php',
+        'resources/views/layouts/app.html',
         'vite.config.js',
         'package-lock.json',
     ]) {
@@ -110,7 +110,7 @@ describe('assertFreshBuild', () => {
     it('ignores files the build does not read', () => {
         checkout();
         touch('tests/e2e/login.spec.ts', after);
-        touch('routes/e2e.php', after);
+        touch('src/demo/routes.rs', after);
         touch('public/offline.html', after);
 
         assert.doesNotThrow(() => assertFreshBuild(rootDir));

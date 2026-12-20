@@ -12,15 +12,20 @@ import { ui } from '../../resources/js/app/ui.js';
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
 /**
- * The events the server broadcasts (App\Enums\PortalRealtimeEvent).
+ * The events the Rust server broadcasts.
  */
-const serverEvents = [...read('app/Enums/PortalRealtimeEvent.php').matchAll(/case \w+ = '([^']+)';/g)].map((match) => match[1]);
+const serverEvents = [...read('src/events/mod.rs').matchAll(/portal_broadcast!\(\w+, "([^"]+)"\);/g)].map((match) => match[1]);
 
 /**
- * The private channel routes/channels.php authorizes for a session.
+ * The private channel the server authorizes for a session.
  */
-const channelPattern = /Broadcast::channel\('([^']+)'/.exec(read('routes/channels.php'))[1];
-const serverChannelFor = (sessionId) => channelPattern.replace('{sessionId}', sessionId);
+const channelPattern = /channels\.private\(\s*"([^"]+)"/.exec(read('src/auth/broadcast.rs'))[1];
+const serverChannelFor = (sessionId) => channelPattern.replace('{session_id}', sessionId);
+
+it('authorizes browser Echo at the Rust API route', () => {
+    assert.match(read('resources/js/echo.js'), /authEndpoint: '\/api\/broadcasting\/auth'/);
+    assert.match(read('src/routes/api_portal.rs'), /\.post\("\/broadcasting\/auth", channels\)/);
+});
 
 const authSnapshotKey = 'mycic-cache-v3:auth';
 const dashboardCopyKey = 'mycic-cache-v3:response:/api/dashboard';

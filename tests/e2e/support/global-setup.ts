@@ -8,9 +8,9 @@ import { assertFreshBuild, assertPageLoadsTheBuild } from './build-guard.mjs';
  *
  * - the pages' bundle (public/build) must be newer than its sources, or the
  *   specs would test yesterday's JavaScript (`npm run test:e2e` builds first);
- * - the server on the port (reused by the webServer option) must be the e2e
+ * - the server on the port must be the e2e
  *   one, never a development server with real data: the specs sign in
- *   through routes/e2e.php, which only the e2e environment has;
+ *   through /__e2e/session, which only the e2e environment has;
  * - its pages must load that bundle from the server itself, the only origin
  *   the specs let through.
  */
@@ -28,8 +28,7 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
         if (response.status() !== 204) {
             throw new Error(
                 `[e2e] The server at ${baseURL} is not running in the e2e environment (DELETE /__e2e/session answered ${response.status()}). `
-                + 'Stop whatever listens on that port and run `npm run test:e2e` again: Playwright starts `php artisan serve` with APP_ENV=e2e itself. '
-                + 'A cached route list (`php artisan route:cache`) also hides the e2e routes: clear it with `php artisan route:clear`.',
+                + 'Playwright should start the Rust server with APP_ENV=e2e from .env.e2e.',
             );
         }
 

@@ -3,12 +3,12 @@
 Klien mobile (token bearer, push, aplikasi Expo): lihat [mobile.md](mobile.md).
 
 ## Daftar Endpoint
-Daftar lengkap dan selalu terbaru ada di dokumentasi Scramble (`/docs/api`, beserta skema request/response) dan di `php artisan route:list`. Gambaran singkatnya:
+Daftar lengkap tersedia lewat `cargo run -- route:list` dan definisi di `src/routes/`. Ringkasan kontraknya:
 
 | Kelompok | Endpoint | Catatan |
 | --- | --- | --- |
 | Auth | `POST /api/auth/login`, `POST /api/auth/token`, `GET /api/auth/session`, `POST /api/auth/session/refresh`, `POST /api/auth/logout` | Membuat, memeriksa, memperpanjang, dan mengakhiri sesi kampus; `auth/token` untuk aplikasi mobile (lihat "Aplikasi Mobile"). |
-| Perangkat & realtime | `POST /api/devices/push-token`, `DELETE /api/devices/push-token`, `POST /api/broadcasting/auth` | Token push Expo dan otorisasi channel Reverb untuk klien API. |
+| Perangkat & realtime | `POST /api/devices/push-token`, `DELETE /api/devices/push-token`, `POST /api/broadcasting/auth` | Token push Expo dan otorisasi channel Pusher-compatible untuk browser dan klien API. |
 | Data kampus | `GET /api/dashboard`, `/api/profile`, `/api/class`, `/api/class/{id}`, `/api/meeting/{meeting_id}`, `/api/finance/*`, `/api/academic/*`, `/api/skkm`, `/api/thesis`, `/api/library`, `/api/announcement` | Snapshot per mahasiswa; data basi dikirim sambil disinkronkan ulang di queue. |
 | Aksi | `POST /api/assignment`, `POST /api/attendance`, `POST /api/exam`, `GET /api/operations/{operation}` | Butuh portal online; hasilnya dilacak sebagai operasi. |
 | Notifikasi | `GET /api/notifications`, `GET /api/notifications/unread-count`, `POST /api/notifications/read` | Notifikasi tersimpan per mahasiswa. |

@@ -192,8 +192,8 @@ describe('notebook own notes', () => {
         assert.equal(page.state.messages.length, 2);
         assert.ok(page.state.openNoteIds.has(70));
         assert.ok(source.includes('data-copy-to-note="${message.id}">Salin ke catatan</button>'));
-        assert.ok(source.includes('id="source-add-text">+ Tempel teks sebagai sumber</x-button>'));
-        assert.ok(source.includes('id="notebook-note-new">+ Catatan baru</x-button>'));
+        assert.match(source, /"id": "source-add-text"\}[^\n]+slot="\+ Tempel teks sebagai sumber"/);
+        assert.match(source, /"id": "notebook-note-new"\}[^\n]+slot="\+ Catatan baru"/);
     });
 });
 
