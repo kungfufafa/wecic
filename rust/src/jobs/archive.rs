@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use laravel::config::Section;
-use laravel::crypt::Encrypted;
 use laravel::queue::{Queueable, job};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,7 +12,8 @@ use crate::jobs::runtime::{
 };
 use crate::models::{PortalArchivedFile, PortalOfflineAccount};
 use crate::notifications::{NotificationPayload, Urgency};
-use crate::portal::{PortalClient, PortalError, PortalSessionManager};
+use crate::portal::{PortalClient, PortalSessionManager};
+use crate::snapshots::{BackgroundSync, DatasetRepository, OfflineAccess, PortalDatasetBuilder};
 
 /// Runs background archive synchronization for a single opted-in offline account.
 ///
@@ -27,6 +27,115 @@ impl SyncPortalArchiveJob {
     #[must_use]
     pub const fn new(account_id: i64) -> Self {
         Self { account_id }
+    }
+
+    async fn sync(self, config: PortalConfig, client: PortalClient) -> laravel::Result<()> {
+        let sessions = PortalSessionManager::new(client.clone());
+        let offline = OfflineAccess::new(
+            config.clone(),
+            sessions.clone(),
+            laravel::config().app.key.as_deref(),
+        );
+        let builder = PortalDatasetBuilder::new(config.clone(), client.clone(), sessions.clone());
+        let repository = DatasetRepository::new(config.clone(), builder);
+        BackgroundSync::new(config, client, sessions, offline, &repository)
+            .sync_account(self.account_id)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::snapshots::{DataArchive, DatasetKey};
+    use laravel::{Application, config::Env};
+    use wiremock::matchers::{method, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn app() -> Application {
+        crate::testing::configure()
+            .with_envs([
+                ("DB_CONNECTION", "sqlite"),
+                ("DATABASE_URL", "sqlite::memory:"),
+            ])
+            .refresh_database()
+            .create()
+    }
+
+    #[laravel::test(app = app)]
+    async fn archive_job_persists_the_refreshed_dataset_after_background_login(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let mut config = PortalConfig::from_env(&Env::from_iter([
+            ("CAMPUS_BASE_URL", base.as_str()),
+            ("CAMPUS_REQUEST_DELAY", "0"),
+            ("PORTAL_BACKGROUND_SYNC_COURSES_ENABLED", "false"),
+            ("PORTAL_OWNER_KEY", "archive-fixture-key"),
+        ]));
+        config.background_sync.datasets = vec!["profile".into()];
+        Mock::given(method("GET"))
+            .and(query_param_is_missing("mod"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<form method="post" action="?mod=loginact"><input name="txt_username"><input name="txt_password" type="password"></form>"#,
+            ))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(query_param("mod", "loginact"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("Dashboard Mahasiswa")
+                    .insert_header("set-cookie", "sid=first; Path=/portal/"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("act", "dashboard"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<title>Dashboard Mahasiswa</title><a href="?mod=logout">Log out</a>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET")).and(query_param("act", "profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<div class="card"><table class="table"><tr><td>NIM</td><td>:</td><td>202301001</td></tr><tr><td>Nama</td><td>:</td><td>Refreshed Student</td></tr></table></div>"#,
+            ))
+            .expect(1).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(query_param("mod", "logout"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = PortalClient::for_mock_server(config.clone());
+        let offline = OfflineAccess::new(
+            config.clone(),
+            PortalSessionManager::new(client.clone()),
+            None,
+        );
+        offline
+            .remember("202301001", "test-password", json!({}), Some(true))
+            .await?;
+        let owner = offline.owner_for_username("202301001");
+        let account = offline.find(&owner).await?.unwrap();
+        SyncPortalArchiveJob::new(account.id)
+            .sync(config.clone(), client)
+            .await?;
+        let archived = DataArchive::new(config)
+            .restore(&owner, &DatasetKey::unparameterized("profile"))
+            .await?
+            .unwrap();
+        assert_eq!(archived.data["personal_data"]["nama"], "Refreshed Student");
+        let account = offline.find(&owner).await?.unwrap();
+        assert_eq!(
+            account.last_background_sync_status.as_deref(),
+            Some(PortalOfflineAccount::SYNC_SYNCED)
+        );
+        assert!(account.last_background_sync_at.is_some());
+        Ok(())
     }
 }
 
@@ -47,62 +156,8 @@ impl SyncPortalArchiveJob {
             return Ok(());
         }
 
-        let Some(mut account) = PortalOfflineAccount::find(self.account_id).await? else {
-            return Ok(());
-        };
-
-        let Some(creds_val) = account.credentials.as_deref() else {
-            return Ok(());
-        };
-        let username = creds_val["username"].as_str().unwrap_or("").to_owned();
-        let password = creds_val["password"].as_str().unwrap_or("").to_owned();
-        if username.is_empty() || password.is_empty() {
-            return Ok(());
-        }
-
         let client = PortalClient::new((*config).clone())?;
-        let manager = PortalSessionManager::new(client);
-        let now = laravel::now().timestamp();
-
-        match manager.create_session(&username, &password, false).await {
-            Ok((token, _)) => {
-                let _ = manager.destroy_session(&token).await;
-                account
-                    .update()
-                    .last_background_sync_at(now)
-                    .last_background_sync_status(PortalOfflineAccount::SYNC_SYNCED)
-                    .last_background_sync_error(None::<String>)
-                    .await?;
-            }
-            Err(PortalError::CredentialsRefused) => {
-                account
-                    .update()
-                    .credentials_rejected_at(now)
-                    .credentials(None::<Encrypted<Value>>)
-                    .last_background_sync_at(now)
-                    .last_background_sync_status(PortalOfflineAccount::SYNC_REJECTED)
-                    .last_background_sync_error("Portal menolak kata sandi tersimpan.")
-                    .await?;
-            }
-            Err(PortalError::Connection) => {
-                account
-                    .update()
-                    .last_background_sync_at(now)
-                    .last_background_sync_status(PortalOfflineAccount::SYNC_UNREACHABLE)
-                    .last_background_sync_error("Portal kampus tidak dapat dijangkau.")
-                    .await?;
-            }
-            Err(err) => {
-                account
-                    .update()
-                    .last_background_sync_at(now)
-                    .last_background_sync_status(PortalOfflineAccount::SYNC_FAILED)
-                    .last_background_sync_error(err.to_string())
-                    .await?;
-            }
-        }
-
-        Ok(())
+        self.sync((*config).clone(), client).await
     }
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
