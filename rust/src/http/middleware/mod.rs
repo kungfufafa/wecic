@@ -1,8 +1,6 @@
-mod php_campus;
 mod portal;
 mod session;
 
-pub(crate) use php_campus::PhpCampusCache;
 pub(crate) use portal::error_envelope;
 pub use portal::{
     EnsurePortalOnline, EnsurePortalWebSession, PortalSessionMiddleware, PortalSessionStatus,

@@ -19,6 +19,7 @@ fn app() -> Application {
             ("CAMPUS_ACTION_RATE_LIMIT_ATTEMPTS", "1"),
             ("PORTAL_OWNER_KEY", "fixture-owner-key"),
             ("PORTAL_PREVIOUS_OWNER_KEYS", "former-fixture-key"),
+            ("PORTAL_PHP_CACHE_STORE", "database"),
             ("PORTAL_PHP_CACHE_PREFIX", "php-fixture-cache-"),
             ("PORTAL_PHP_CAMPUS_SESSION_PREFIX", "php-campus-"),
         ])
@@ -168,6 +169,42 @@ async fn php_expo_session_payload_is_accepted_on_both_api_versions(app: Applicat
             .assert_json_path("data.user_info.name", "Example Student")
             .assert_json_path("data.offline", true);
     }
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn php_expo_session_remains_logged_out_while_php_cache_entry_exists(
+    app: Application,
+) -> Result<()> {
+    let token = "P".repeat(64);
+    let bearer = php_expo_session(&token).await?;
+    app.get("/api/auth/session")
+        .header("authorization", &bearer)
+        .await
+        .assert_ok();
+    let config = app.config().section::<PortalConfig>();
+    let manager =
+        app::portal::PortalSessionManager::new(app::portal::PortalClient::new(config.clone())?);
+    campus_session(&app, &token, true).await?;
+    assert!(manager.destroy_session(&token).await?);
+    assert!(
+        db::table("cache")
+            .filter(col("key").eq(format!("php-fixture-cache-php-campus-{token}")))
+            .exists()
+            .await?
+    );
+    for prefix in ["/api", "/api/v1"] {
+        app.get(format!("{prefix}/auth/session"))
+            .header("authorization", &bearer)
+            .await
+            .assert_status(401);
+    }
+    campus_session(&app, &token, true).await?;
+    assert!(manager.get_session(&token).await?.is_none());
+    app.get("/api/auth/session")
+        .header("authorization", &bearer)
+        .await
+        .assert_status(401);
     Ok(())
 }
 

@@ -179,6 +179,9 @@ impl PortalSessionManager {
     }
 
     pub async fn get_session(&self, token: &str) -> Result<Option<PortalSession>, PortalError> {
+        if self.php_logged_out(token).await? {
+            return Ok(None);
+        }
         let native = cache::get(&self.key(token))
             .await
             .map_err(|_| PortalError::SessionStorage)?;
@@ -189,20 +192,17 @@ impl PortalSessionManager {
     }
 
     async fn get_php_session(&self, token: &str) -> Result<Option<PortalSession>, PortalError> {
-        if self.client.config.cache.php.is_none()
-            || token.len() != 64
-            || !token.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        {
+        let Some(php) = &self.client.config.cache.php else {
+            return Ok(None);
+        };
+        if !is_php_token(token) {
             return Ok(None);
         }
-        if cache::get::<bool>(&self.php_logout_key(token))
-            .await
-            .map_err(|_| PortalError::SessionStorage)?
-            .unwrap_or(false)
-        {
-            return Ok(None);
-        }
-        let stored = php_cache::read(&self.client.config, &self.key(token)).await?;
+        let key = format!(
+            "{}{token}",
+            php.session_prefix.as_deref().unwrap_or("cic_session_")
+        );
+        let stored = php_cache::read(&self.client.config, &key).await?;
         Ok(stored
             .and_then(|value| serde_json::from_value::<PhpSession>(value).ok())
             .filter(|session| session.token == token && !session.username.is_empty())
@@ -326,22 +326,19 @@ impl PortalSessionManager {
             })
             .await
             .map_err(|_| PortalError::SessionStorage)?;
-        let Some(session) = stored else {
-            let Some(session) = self.get_php_session(token).await? else {
-                return Ok(false);
-            };
+        let session = match stored {
+            Some(session) => session,
+            None if self.php_logged_out(token).await? => return Ok(false),
+            None => match self.get_php_session(token).await? {
+                Some(session) => session,
+                None => return Ok(false),
+            },
+        };
+        if self.client.config.cache.php.is_some() && is_php_token(token) {
             cache::put(&self.php_logout_key(token), &true, self.session_ttl())
                 .await
                 .map_err(|_| PortalError::SessionStorage)?;
-            if logout
-                && session.is_active
-                && !session.is_offline
-                && let Ok(Some(connection)) = self.open_connection(&session)
-            {
-                self.client.logout(&connection).await;
-            }
-            return Ok(true);
-        };
+        }
         if logout
             && session.is_active
             && !session.is_offline
@@ -353,6 +350,9 @@ impl PortalSessionManager {
     }
 
     async fn touch(&self, token: &str, force: bool) -> Result<bool, PortalError> {
+        if self.php_logged_out(token).await? {
+            return Ok(false);
+        }
         let native = self
             .mutate(token, |stored| {
                 let Some(session) = stored else {
@@ -470,6 +470,16 @@ impl PortalSessionManager {
         format!("{}:php-logout", self.key(token))
     }
 
+    async fn php_logged_out(&self, token: &str) -> Result<bool, PortalError> {
+        if self.client.config.cache.php.is_none() || !is_php_token(token) {
+            return Ok(false);
+        }
+        cache::get::<bool>(&self.php_logout_key(token))
+            .await
+            .map(|marker| marker.unwrap_or(false))
+            .map_err(|_| PortalError::SessionStorage)
+    }
+
     fn session_ttl(&self) -> SignedDuration {
         config_duration(
             self.client
@@ -520,6 +530,10 @@ impl From<PhpSession> for PortalSession {
             php_cookies: Some(session.cookies),
         }
     }
+}
+
+fn is_php_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 enum Ping {

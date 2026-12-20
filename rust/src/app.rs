@@ -50,7 +50,6 @@ pub fn configure() -> ApplicationBuilder {
             }
             demo::configure_portal(config.app.env.as_str(), &mut portal);
             config.set(portal);
-            config.set(crate::http::middleware::PhpCampusCache::from_env(env));
             config.set(notebook);
             config.set(ServicesConfig::from_env(env));
             config.set(SanctumConfig::from_env(env));

@@ -98,7 +98,7 @@ pub(crate) async fn php_session(
     }))
 }
 
-pub(super) fn php_value(input: &mut &str, depth: u8) -> Option<Value> {
+fn php_value(input: &mut &str, depth: u8) -> Option<Value> {
     if depth >= 16 {
         return None;
     }
@@ -367,13 +367,6 @@ impl<T: MobileTokenStore, S: SessionStore> Middleware for PortalSessionDriver<T,
             .transpose()?
             .or(php)
             .unwrap_or_default();
-        if from_php
-            && let Some(token) = attributes
-                .get("campus_session_token")
-                .and_then(Value::as_str)
-        {
-            super::php_campus::hydrate(token, &id).await?;
-        }
         if attributes
             .get("campus_session_token")
             .is_none_or(Value::is_null)
