@@ -5,6 +5,7 @@ pub(crate) use portal::error_envelope;
 pub use portal::{
     EnsurePortalOnline, EnsurePortalWebSession, PortalSessionMiddleware, PortalSessionStatus,
 };
+pub(crate) use session::MobileSessionCache;
 pub use session::{PortalSession, StartPortalSession};
 
 use laravel::Result;

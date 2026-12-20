@@ -1,18 +1,15 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use laravel::broadcast::Channels;
 use laravel::config::Config;
 use laravel::prelude::*;
-use laravel::session::{Identity, SessionStore, Write};
-use laravel::time::ToSpan;
 
 use crate::auth::broadcast::register_portal_channels;
 use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::portal::PortalConfig;
 use crate::config::services::SanctumConfig;
 use crate::http::middleware::{
-    PortalSessionMiddleware, ResolvePortalBroadcastUser, StartPortalSession,
+    MobileSessionCache, PortalSessionMiddleware, ResolvePortalBroadcastUser, StartPortalSession,
     VerifyCsrfTokenMiddleware,
 };
 use crate::http::portal::auth::{self, Auth};
@@ -34,7 +31,8 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                 route
                     .post("/auth/token", auth::login)
                     .middleware(
-                        StartPortalSession::new(guard.clone(), MobileStore, lifetime).token_mode(),
+                        StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime)
+                            .token_mode(),
                     )
                     .middleware(VerifyCsrfTokenMiddleware)
                     .middleware(auth::InjectAuth(Arc::clone(&campus)))
@@ -42,7 +40,7 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
 
                 route
                     .middleware((
-                        StartPortalSession::new(guard.clone(), MobileStore, lifetime),
+                        StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime),
                         VerifyCsrfTokenMiddleware,
                         auth::InjectAuth(Arc::clone(&campus)),
                     ))
@@ -78,51 +76,5 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                     });
             });
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct MobileStore;
-
-impl MobileStore {
-    fn key(id: &str) -> String {
-        format!("portal-mobile-session:{id}")
-    }
-}
-
-impl SessionStore for MobileStore {
-    async fn read(&self, id: &str, _: Duration) -> laravel::Result<Option<String>> {
-        laravel::cache::get(&Self::key(id)).await
-    }
-
-    async fn write(
-        &self,
-        id: &str,
-        payload: String,
-        lifetime: Duration,
-        _: &Identity,
-        write: Write,
-    ) -> laravel::Result<()> {
-        let key = Self::key(id);
-        laravel::cache::lock(&format!("{key}:lock"), 5.seconds())?
-            .block(5.seconds())
-            .get(|| async {
-                if write == Write::New || laravel::cache::get::<String>(&key).await?.is_some() {
-                    laravel::cache::put(&key, payload, lifetime).await?;
-                }
-                Ok(())
-            })
-            .await
-    }
-
-    async fn destroy(&self, id: &str) -> laravel::Result<()> {
-        let key = Self::key(id);
-        laravel::cache::lock(&format!("{key}:lock"), 5.seconds())?
-            .block(5.seconds())
-            .get(|| async {
-                laravel::cache::forget(&key).await?;
-                Ok(())
-            })
-            .await
     }
 }

@@ -32,10 +32,12 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_routing(|routing, config| {
             let portal_routes = routes::api_portal::routes(config);
+            let notebook_config = config.clone();
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
                 .api(portal_routes)
+                .api(move |route| routes::api_notebook::routes(route, &notebook_config))
                 .health("/up");
             demo::register_routes(routing, config);
         })

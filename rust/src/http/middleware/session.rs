@@ -5,11 +5,58 @@ use laravel::Result;
 use laravel::cookie::EncryptCookies;
 use laravel::http::{IntoMiddleware, Middleware, MiddlewareGroup, Next, Request, Response, header};
 use laravel::session::{Identity, Session, SessionStore, StartSession, Write};
+use laravel::time::ToSpan;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::auth::sanctum::{MobileSession, MobileTokenStore, SanctumGuard, bearer_token};
+
+#[derive(Clone, Copy)]
+pub(crate) struct MobileSessionCache;
+
+impl MobileSessionCache {
+    fn key(id: &str) -> String {
+        format!("portal-mobile-session:{id}")
+    }
+}
+
+impl SessionStore for MobileSessionCache {
+    async fn read(&self, id: &str, _: Duration) -> Result<Option<String>> {
+        laravel::cache::get(&Self::key(id)).await
+    }
+
+    async fn write(
+        &self,
+        id: &str,
+        payload: String,
+        lifetime: Duration,
+        _: &Identity,
+        write: Write,
+    ) -> Result<()> {
+        let key = Self::key(id);
+        laravel::cache::lock(&format!("{key}:lock"), 5.seconds())?
+            .block(5.seconds())
+            .get(|| async {
+                if write == Write::New || laravel::cache::get::<String>(&key).await?.is_some() {
+                    laravel::cache::put(&key, payload, lifetime).await?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn destroy(&self, id: &str) -> Result<()> {
+        let key = Self::key(id);
+        laravel::cache::lock(&format!("{key}:lock"), 5.seconds())?
+            .block(5.seconds())
+            .get(|| async {
+                laravel::cache::forget(&key).await?;
+                Ok(())
+            })
+            .await
+    }
+}
 
 #[derive(Clone)]
 pub struct PortalSession(SessionKind);

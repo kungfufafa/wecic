@@ -140,6 +140,12 @@ async fn mobile_auth_uses_real_token_rows_and_logout_is_not_throttled(
             .starts_with("portal.session.")
     );
 
+    app.get("/api/v1/ai-consent")
+        .header("authorization", &bearer)
+        .await
+        .assert_ok()
+        .assert_header_missing("set-cookie");
+
     for (prefix, status) in [("/api", 409), ("/api/v1", 429)] {
         app.post(format!("{prefix}/auth/session/refresh"))
             .header("authorization", &bearer)
@@ -157,6 +163,11 @@ async fn mobile_auth_uses_real_token_rows_and_logout_is_not_throttled(
         .header("authorization", &bearer)
         .await
         .assert_status(401);
+    app.get("/api/v1/ai-consent")
+        .header("authorization", &bearer)
+        .await
+        .assert_status(401)
+        .assert_header_missing("set-cookie");
     assert_eq!(db::table("personal_access_tokens").count().await?, 0);
     Ok(())
 }
