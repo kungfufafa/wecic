@@ -516,10 +516,66 @@ fn assignment_state(body: &str, page: &Url, target: AssignmentTarget) -> UploadO
 }
 
 fn has_upload_form(document: &Html) -> bool {
-    document
-        .select(&Selector::parse("form input[type=file]").unwrap())
-        .next()
-        .is_some()
+    let forms = Selector::parse("form").unwrap();
+    let files = Selector::parse("input[type=file]").unwrap();
+    document.select(&forms).any(|form| {
+        if form.select(&files).next().is_some() {
+            return true;
+        }
+        if form.child_elements().next().is_some()
+            || !form
+                .parent()
+                .and_then(scraper::ElementRef::wrap)
+                .is_some_and(|parent| {
+                    matches!(
+                        parent.value().name(),
+                        "table" | "tbody" | "thead" | "tfoot" | "tr"
+                    )
+                })
+        {
+            return false;
+        }
+        for element in std::iter::once(form)
+            .chain(form.ancestors().filter_map(scraper::ElementRef::wrap))
+            .take_while(|element| element.value().name() != "table")
+        {
+            for sibling in element
+                .next_siblings()
+                .filter_map(scraper::ElementRef::wrap)
+            {
+                for node in sibling.descendent_elements() {
+                    if forms.matches(&node) {
+                        return false;
+                    }
+                    if files.matches(&node) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_form_recovers_reparented_file_control_but_not_unrelated_input() {
+        let html = Html::parse_document(
+            "<table><tr><td>Header</td></tr><form><tr><td><input type=file></td></tr></form></table>",
+        );
+        assert!(
+            html.select(&Selector::parse("form input[type=file]").unwrap())
+                .next()
+                .is_none()
+        );
+        assert!(has_upload_form(&html));
+        assert!(!has_upload_form(&Html::parse_document(
+            "<table><form></form><tr><td><form></form><input type=file></td></tr></table>",
+        )));
+    }
 }
 
 fn exam_type(text: &str) -> Option<&'static str> {
