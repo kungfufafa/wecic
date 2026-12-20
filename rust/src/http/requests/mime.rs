@@ -1,0 +1,188 @@
+use laravel::http::UploadedFile;
+use std::{fs::File, io::Read};
+
+pub(super) fn allowed(file: &UploadedFile, extensions: &str) -> bool {
+    let allowed = |name| extensions.split(',').any(|ext| ext == name);
+    if !allowed("php")
+        && file.client_name().rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.trim().to_ascii_lowercase().as_str(),
+                "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "phar"
+            )
+        })
+    {
+        return false;
+    }
+    match guess(file).and_then(extension) {
+        Some("jpg") => allowed("jpg") || allowed("jpeg"),
+        Some(ext) => allowed(ext),
+        None => false,
+    }
+}
+
+// Symfony MimeTypes v7.4.19: only the first extension matters to File::guessExtension().
+fn extension(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "application/acrobat"
+        | "application/nappdf"
+        | "application/pdf"
+        | "application/x-pdf"
+        | "image/pdf" => "pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "application/vnd.rar" | "application/x-rar" | "application/x-rar-compressed" => "rar",
+        "application/x-zip" | "application/x-zip-compressed" | "application/zip" => "zip",
+        "image/jpeg" | "image/pjpeg" => "jpg",
+        "image/png" => "png",
+        "text/plain" => "txt",
+        "text/markdown" | "text/x-markdown" => "md",
+        _ => return None,
+    })
+}
+
+pub(super) fn guess(file: &UploadedFile) -> Option<&str> {
+    let mut head = Vec::new();
+    File::open(file.path())
+        .ok()?
+        .take(65536)
+        .read_to_end(&mut head)
+        .ok()?;
+    let bytes = head.as_slice();
+    let detected = file.content_type();
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return (bytes.get(8..16) == Some(b"\0\0\0\x0dIHDR")
+            || (bytes.get(8..16) == Some(b"\0\0\0\x04CgBI")
+                && bytes.get(24..32) == Some(b"\0\0\0\x0dIHDR")))
+        .then_some("image/png");
+    }
+    if bytes.len() >= 4 && bytes.starts_with(b"\xff\xd8\xff") {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"Rar!\x1a\x07\x00") || bytes.starts_with(b"Rar!\x1a\x07\x01\x00") {
+        return Some("application/x-rar");
+    }
+    if bytes.starts_with(b"PK\x03\x04") {
+        return zip_mime(bytes, detected);
+    }
+    if bytes.starts_with(b"PK\x05\x06") || bytes.starts_with(b"PK\x07\x08PK\x03\x04") {
+        return Some("application/zip");
+    }
+    if detected.is_some() && !matches!(detected, Some("application/pdf" | "image/jpeg")) {
+        return detected;
+    }
+    if bytes.windows(5).take(1025).any(|marker| marker == b"%PDF-") {
+        return Some("application/pdf");
+    }
+    text_mime(bytes)
+}
+
+fn zip_mime<'a>(bytes: &[u8], detected: Option<&'a str>) -> Option<&'a str> {
+    const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
+    let mut entry = bytes;
+    // PHP 8.4 fileinfo checks the first entry, or the third after [Content_Types].xml.
+    for index in 0..3 {
+        let length = u16::from_le_bytes(entry.get(26..28)?.try_into().ok()?) as usize;
+        let name = entry.get(30..30 + length)?;
+        if index != 1 {
+            if name.starts_with(b"word/") {
+                return Some(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                );
+            }
+            if name.starts_with(b"ppt/") {
+                return Some(
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                );
+            }
+            if name.starts_with(b"xl/") || name.starts_with(b"visio/") {
+                return None;
+            }
+        }
+        if index == 2 || (index == 0 && name != b"[Content_Types].xml") {
+            break;
+        }
+        let Some(next) = entry[30..]
+            .windows(4)
+            .take(10_000)
+            .position(|window| window == LOCAL_HEADER)
+        else {
+            break;
+        };
+        entry = &entry[30 + next..];
+    }
+    if bytes.get(4..6) == Some(b"\0\0") {
+        return None;
+    }
+    match detected {
+        Some(mime)
+            if !matches!(
+                mime,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            ) =>
+        {
+            Some(mime)
+        }
+        _ => Some("application/zip"),
+    }
+}
+
+fn text_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 2 {
+        return None;
+    }
+    let text;
+    let bytes = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        let (units, remainder) = bytes[2..].as_chunks::<2>();
+        if !remainder.is_empty() {
+            return None;
+        }
+        let decode = if bytes[0] == 0xff {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        };
+        text = String::from_utf16(&units.iter().copied().map(decode).collect::<Vec<_>>()).ok()?;
+        text.as_bytes()
+    } else {
+        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+    };
+    if bytes
+        .iter()
+        .any(|&byte| matches!(byte, 0..=6 | 14..=26 | 28..=31 | 127))
+    {
+        return None;
+    }
+    let start = bytes.trim_ascii_start();
+    let prefix = start[..start.len().min(128)].to_ascii_lowercase();
+    if [
+        b"#!".as_slice(),
+        b"<?xml",
+        b"<?php",
+        b"<!doctype html",
+        b"<html",
+        b"<head",
+        b"<body",
+        b"<svg",
+        b"%!ps",
+    ]
+    .iter()
+    .any(|signature| prefix.starts_with(signature))
+        || matches!(start.first(), Some(b'{' | b'['))
+            && serde_json::from_slice::<serde_json::Value>(start).is_ok()
+        || is_csv(bytes)
+    {
+        return None;
+    }
+    Some("text/plain")
+}
+
+fn is_csv(bytes: &[u8]) -> bool {
+    let mut rows = bytes.trim_ascii_end().split(|&byte| byte == b'\n');
+    let commas = |row: &[u8]| row.iter().filter(|&&byte| byte == b',').count();
+    let Some(first) = rows.next() else {
+        return false;
+    };
+    let columns = commas(first);
+    columns > 0 && rows.clone().next().is_some() && rows.all(|row| commas(row) == columns)
+}
