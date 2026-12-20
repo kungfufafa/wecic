@@ -16,6 +16,8 @@ const ABANDONED: &str =
     "Pengiriman terhenti sebelum portal menjawab, jadi belum pasti file ini sudah diterima.";
 const EXPIRED: &str = "Tenggat sudah lewat sebelum portal kampus bisa diakses.";
 const REFUSED: &str = "Tidak dikirim: antrean ini dibuat dengan password yang berbeda dari password portal yang berlaku sekarang.";
+const FLUSH_BUDGET: Duration = Duration::from_secs(600);
+const FLUSH_LEASE: SignedDuration = SignedDuration::from_secs(660);
 type RealtimeKeys = (Vec<String>, Vec<String>);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -315,13 +317,19 @@ impl PortalOutbox {
         }
         let lock = cache::lock(
             &format!("portal_outbox_flush:{}", owner_key(owner)),
-            660.seconds(),
+            FLUSH_LEASE,
         )
         .map_err(|_| StorageError)?;
-        lock.get(|| async { Ok(self.flush_locked(service, owner, token, session_id).await) })
-            .await
-            .map_err(|_| StorageError)?
-            .unwrap_or_else(|| Ok(Vec::new()))
+        lock.get(|| async {
+            Ok(bounded_flush(
+                FLUSH_BUDGET,
+                self.flush_locked(service, owner, token, session_id),
+            )
+            .await)
+        })
+        .await
+        .map_err(|_| StorageError)?
+        .unwrap_or_else(|| Ok(Vec::new()))
     }
 
     async fn flush_locked(
@@ -694,24 +702,18 @@ async fn bounded_upload(
     budget: Duration,
     upload: impl Future<Output = Result<UploadOutcome, PortalError>>,
 ) -> Result<UploadOutcome, PortalError> {
-    tokio::time::timeout(budget, upload)
+    tokio::time::timeout(budget, Box::pin(upload))
         .await
         .unwrap_or(Ok(UploadOutcome::Unverified))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[laravel::test(app = crate::testing::create)]
-    async fn upload_budget_bounds_an_unanswered_portal_write(_app: laravel::Application) {
-        let locks = PortalUploadLocks::new(180);
-        assert_eq!(locks.work_budget(), Duration::from_secs(165));
-        assert_eq!(
-            bounded_upload(Duration::ZERO, std::future::pending()).await,
-            Ok(UploadOutcome::Unverified)
-        );
-    }
+async fn bounded_flush(
+    budget: Duration,
+    flush: impl Future<Output = Result<Vec<OutboxItem>, StorageError>>,
+) -> Result<Vec<OutboxItem>, StorageError> {
+    tokio::time::timeout(budget, Box::pin(flush))
+        .await
+        .map_err(|_| StorageError)?
 }
 
 fn completion(result: Result<UploadOutcome, PortalError>) -> Completion {
@@ -744,4 +746,36 @@ async fn read_entries(path: &str) -> laravel::Result<BTreeMap<String, Entry>> {
     let encrypted = disk.get(path).await?;
     let payload = crypt::decrypt_string(std::str::from_utf8(&encrypted)?)?;
     Ok(serde_json::from_str(&payload)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn upload_budget_bounds_an_unanswered_portal_write(_app: laravel::Application) {
+        let locks = PortalUploadLocks::new(180);
+        assert_eq!(locks.work_budget(), Duration::from_secs(165));
+        assert_eq!(
+            bounded_upload(Duration::ZERO, std::future::pending()).await,
+            Ok(UploadOutcome::Unverified)
+        );
+    }
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn flush_budget_drops_in_flight_work_before_the_lease_expires(
+        _app: laravel::Application,
+    ) {
+        assert!(FLUSH_BUDGET < FLUSH_LEASE.unsigned_abs());
+        let work = std::sync::Arc::new(());
+        let in_flight = work.clone();
+        let result = bounded_flush(Duration::ZERO, async move {
+            std::future::pending::<()>().await;
+            drop(in_flight);
+            Ok(Vec::new())
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(std::sync::Arc::strong_count(&work), 1);
+    }
 }

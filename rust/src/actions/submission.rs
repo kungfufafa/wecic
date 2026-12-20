@@ -557,27 +557,6 @@ fn has_upload_form(document: &Html) -> bool {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn upload_form_recovers_reparented_file_control_but_not_unrelated_input() {
-        let html = Html::parse_document(
-            "<table><tr><td>Header</td></tr><form><tr><td><input type=file></td></tr></form></table>",
-        );
-        assert!(
-            html.select(&Selector::parse("form input[type=file]").unwrap())
-                .next()
-                .is_none()
-        );
-        assert!(has_upload_form(&html));
-        assert!(!has_upload_form(&Html::parse_document(
-            "<table><form></form><tr><td><form></form><input type=file></td></tr></table>",
-        )));
-    }
-}
-
 fn exam_type(text: &str) -> Option<&'static str> {
     static TYPE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\b(UTS|UAS|SP)\b").unwrap());
@@ -631,4 +610,25 @@ fn exam_records(body: &str, page: &Url, kind: Option<&str>) -> BTreeSet<String> 
 
 fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| text.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_form_recovers_reparented_file_control_but_not_unrelated_input() {
+        let html = Html::parse_document(
+            "<table><tr><td>Header</td></tr><form><tr><td><input type=file></td></tr></form></table>",
+        );
+        assert!(
+            html.select(&Selector::parse("form input[type=file]").unwrap())
+                .next()
+                .is_none()
+        );
+        assert!(has_upload_form(&html));
+        assert!(!has_upload_form(&Html::parse_document(
+            "<table><form></form><tr><td><form></form><input type=file></td></tr></table>",
+        )));
+    }
 }
