@@ -19,11 +19,22 @@ mysql = ["laravel/database-mysql"]
 postgres = ["laravel/database-postgres"]
 
 [dependencies]
+cookie = "0.18"
+cookie_store = "0.22"
 hex = "0.4"
+html-escape = "0.2"
+jiff = { version = "1", features = ["serde"] }
 laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["minijinja", "redis"] }
+percent-encoding = "2"
+rand = "0.10"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "form", "gzip", "brotli", "deflate"] }
+scraper = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
 [dev-dependencies]
 base64 = "0.22"
+tempfile = "3"
+wiremock = "0.6"

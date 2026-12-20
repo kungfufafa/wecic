@@ -1,0 +1,691 @@
+use super::*;
+use crate::config::portal::PortalConfig;
+use laravel::config::Env;
+use laravel::{Application, crypt};
+use reqwest::Url;
+use std::fs;
+use std::time::Duration;
+use wiremock::matchers::{body_string_contains, header, header_exists, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const PAGE: &str = r#"<title>Portal</title>
+<form action="/search"><input type="password" name="unrelated"></form>
+<form method="post" action="?mod=loginact&amp;type=student">
+<input name="csrf" type="hidden" value="fresh-csrf">
+<input name="txt_username"><input name="txt_password" type="password"></form>"#;
+const DASHBOARD: &str = r#"<title>Dashboard Mahasiswa</title>
+<h1 class="student-name">Example Student</h1><table class="table">
+<tr><td>NIM</td><td>:</td><td>202301001</td></tr>
+<tr><td>Program Studi</td><td>:</td><td>Teknik Informatika</td></tr></table>
+<script>const message = 'session expired';</script><a href="?mod=logout">Log out</a>"#;
+const LOGIN_FORM: &str = r#"<title>Silahkan Login</title><input name="txt_password">"#;
+
+fn portal_app() -> Application {
+    crate::testing::configure()
+        .with_envs([
+            (
+                "APP_KEY",
+                "base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+            ),
+            ("APP_CIPHER", "AES-256-CBC"),
+        ])
+        .create()
+}
+
+fn test_client(server: &MockServer, auto_relogin: bool) -> PortalClient {
+    let base = server.uri();
+    let env: Env = [
+        ("CAMPUS_BASE_URL", base.as_str()),
+        (
+            "CAMPUS_AUTO_RELOGIN",
+            if auto_relogin { "true" } else { "false" },
+        ),
+    ]
+    .into_iter()
+    .collect();
+    PortalClient::with_guard(
+        PortalConfig::from_env(&env),
+        PortalUrlGuard::parse(&base).unwrap(),
+    )
+    .configure_transport(|builder| builder.no_proxy())
+}
+
+async fn login_page(server: &MockServer, expected: u64) {
+    Mock::given(method("GET"))
+        .and(path("/portal/mahasiswa/"))
+        .and(wiremock::matchers::query_param_is_missing("mod"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "prelogin=nonce; Path=/portal/")
+                .set_body_string(PAGE),
+        )
+        .expect(expected)
+        .mount(server)
+        .await;
+}
+
+fn login_post() -> Mock {
+    Mock::given(method("POST"))
+        .and(path("/portal/mahasiswa/"))
+        .and(query_param("mod", "loginact"))
+        .and(query_param("type", "student"))
+        .and(header("cookie", "prelogin=nonce"))
+        .and(body_string_contains("csrf=fresh-csrf"))
+        .and(body_string_contains("txt_username=202301001"))
+        .and(body_string_contains("txt_password=synthetic-password"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("Dashboard Mahasiswa")
+                .insert_header("set-cookie", "sid=first; Path=/portal/; HttpOnly"),
+        )
+}
+
+fn dashboard() -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path("/portal/mahasiswa/"))
+        .and(query_param("mod", "student"))
+        .and(query_param("act", "dashboard"))
+}
+
+#[laravel::test(app = portal_app)]
+async fn login_posts_the_discovered_form_and_keeps_cookies_isolated(_app: Application) {
+    let server = MockServer::start().await;
+    let client = test_client(&server, false);
+    login_page(&server, 1).await;
+    login_post().expect(1).mount(&server).await;
+    dashboard()
+        .and(header_exists("cookie"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/portal/check"))
+        .and(header_exists("cookie"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/outside"))
+        .and(|request: &wiremock::Request| !request.headers.contains_key("cookie"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let logged_in = client
+        .login("202301001", "synthetic-password")
+        .await
+        .unwrap();
+    assert_eq!(logged_in.user_info["name"], "Example Student");
+    assert_eq!(logged_in.user_info["nim"], "202301001");
+    assert_eq!(logged_in.user_info["department"], "Teknik Informatika");
+    let base = Url::parse(&server.uri()).unwrap();
+    let other = client
+        .connect(super::cookies::PortalCookies::default())
+        .unwrap();
+    logged_in
+        .connection
+        .get(base.join("/portal/check").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        other.get(base.join("/portal/check").unwrap()).await.err(),
+        Some(PortalError::Connection)
+    );
+    logged_in
+        .connection
+        .get(base.join("/outside").unwrap())
+        .await
+        .unwrap();
+}
+
+#[laravel::test(app = portal_app)]
+async fn follows_session_loading_refresh_then_confirms_dashboard(_app: Application) {
+    let server = MockServer::start().await;
+    login_page(&server, 1).await;
+    Mock::given(method("POST")).and(query_param("mod", "loginact"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"<title>Session Loading</title><meta http-equiv="refresh" content="0; URL=/portal/finish?step=1&amp;next=2">"#))
+        .expect(1).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/portal/finish"))
+        .and(query_param("next", "2"))
+        .and(header("cookie", "prelogin=nonce"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(
+        test_client(&server, false)
+            .login("202301001", "synthetic-password")
+            .await
+            .is_ok()
+    );
+}
+
+#[laravel::test(app = portal_app)]
+async fn same_origin_redirects_keep_login_form_and_cookie_state(_app: Application) {
+    let server = MockServer::start().await;
+    login_page(&server, 1).await;
+    Mock::given(method("POST"))
+        .and(query_param("mod", "loginact"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "/portal/login-redirect")
+                .insert_header("set-cookie", "prelogin=redirected; Path=/portal/"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/portal/login-redirect"))
+        .and(header("cookie", "prelogin=redirected"))
+        .and(body_string_contains("txt_password=synthetic-password"))
+        .respond_with(
+            ResponseTemplate::new(303)
+                .insert_header("location", "/portal/student")
+                .insert_header("set-cookie", "prelogin=confirmed; Path=/portal/"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/portal/student"))
+        .and(header("cookie", "prelogin=confirmed"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Welcome"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(
+        test_client(&server, false)
+            .login("202301001", "synthetic-password")
+            .await
+            .is_ok()
+    );
+}
+
+#[laravel::test(app = portal_app)]
+async fn refuses_to_send_a_login_form_or_redirect_off_origin(_app: Application) {
+    let portal = MockServer::start().await;
+    let outside = MockServer::start().await;
+    Mock::given(path("/external"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&outside)
+        .await;
+    let outside_url = format!("{}/external", outside.uri());
+    let page = Mock::given(method("GET")).and(path("/portal/mahasiswa/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            r#"<form action="{outside_url}"><input name="txt_username"><input name="txt_password" type="password"></form>"#
+        ))).expect(1).mount_as_scoped(&portal).await;
+    let client = test_client(&portal, false);
+    assert_eq!(
+        client.login("202301001", "synthetic-password").await.err(),
+        Some(PortalError::InvalidUrl)
+    );
+    drop(page);
+    login_page(&portal, 1).await;
+    Mock::given(method("POST"))
+        .and(query_param("mod", "loginact"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", outside_url.as_str()))
+        .expect(1)
+        .mount(&portal)
+        .await;
+    assert_eq!(
+        client.login("202301001", "synthetic-password").await.err(),
+        Some(PortalError::InvalidUrl)
+    );
+}
+
+#[laravel::test(app = portal_app)]
+async fn static_file_requests_cannot_follow_redirects_to_portal_actions(_app: Application) {
+    let server = MockServer::start().await;
+    let client = test_client(&server, false);
+    let connection = client
+        .connect(super::cookies::PortalCookies::default())
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/portal/files/soal/exam.pdf"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "/portal/files/soal/replacement.pdf"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let file = Mock::given(method("GET"))
+        .and(path("/portal/files/soal/replacement.pdf"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Test PDF"))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(
+        connection
+            .get_campus_file("files/soal/exam.pdf")
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Test PDF"
+    );
+    drop(file);
+    Mock::given(method("GET"))
+        .and(path("/portal/files/soal/replacement.pdf"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "/portal/mahasiswa/?mod=logout"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(query_param("mod", "logout"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        connection
+            .get_campus_file("files/soal/replacement.pdf")
+            .await
+            .err(),
+        Some(PortalError::InvalidUrl)
+    );
+}
+
+#[laravel::test(app = portal_app)]
+async fn distinguishes_password_refusal_from_unreadable_login_and_connection_failure(
+    _app: Application,
+) {
+    let server = MockServer::start().await;
+    login_page(&server, 3).await;
+    let client = test_client(&server, false);
+    for (template, expected) in [
+        (
+            ResponseTemplate::new(200).set_body_string(LOGIN_FORM),
+            PortalError::CredentialsRefused,
+        ),
+        (
+            ResponseTemplate::new(200).set_body_string("<title>Under maintenance</title>"),
+            PortalError::LoginUnconfirmed,
+        ),
+        (ResponseTemplate::new(503), PortalError::Connection),
+    ] {
+        let _mock = Mock::given(method("POST"))
+            .and(query_param("mod", "loginact"))
+            .respond_with(template)
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            client.login("202301001", "synthetic-password").await.err(),
+            Some(expected)
+        );
+    }
+}
+
+#[laravel::test(app = portal_app)]
+async fn keep_alive_persists_rotated_cookies_and_does_not_touch_idle_expiry(_app: Application) {
+    let server = MockServer::start().await;
+    login_page(&server, 1).await;
+    login_post().expect(1).mount(&server).await;
+    let success = dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    let client = test_client(&server, true);
+    let manager = PortalSessionManager::new(client);
+    let (token, before) = manager
+        .create_session("202301001", "synthetic-password", true)
+        .await
+        .unwrap();
+    drop(success);
+    let ping = dashboard()
+        .and(header_exists("cookie"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(DASHBOARD)
+                .insert_header("set-cookie", "sid=rotated; Path=/portal/"),
+        )
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Alive
+    );
+    drop(ping);
+    let stored = manager.get_session(&token).await.unwrap().unwrap();
+    assert_eq!(stored.expires_at, before.expires_at);
+    assert_eq!(stored.last_activity, before.last_activity);
+    let connection = manager.connection(&token).await.unwrap().unwrap();
+    assert!(
+        connection
+            .cookies
+            .values()
+            .iter()
+            .any(|cookie| cookie == "rotated")
+    );
+    let cache = serde_json::to_string(&stored).unwrap();
+    assert!(!cache.contains("synthetic-password"));
+    assert!(!cache.contains("rotated"));
+}
+
+#[laravel::test(app = portal_app)]
+async fn relogin_swaps_the_connection_under_the_same_token_but_logout_removes_it(
+    _app: Application,
+) {
+    let server = MockServer::start().await;
+    login_page(&server, 2).await;
+    let first = login_post().expect(1).mount_as_scoped(&server).await;
+    let healthy = dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    let manager = PortalSessionManager::new(test_client(&server, true));
+    let (token, before) = manager
+        .create_session("202301001", "synthetic-password", true)
+        .await
+        .unwrap();
+    drop(first);
+    drop(healthy);
+
+    let expired = dashboard()
+        .and(header_exists("cookie"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(LOGIN_FORM))
+        .expect(1)
+        .up_to_n_times(1)
+        .mount_as_scoped(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(query_param("mod", "loginact"))
+        .and(header("cookie", "prelogin=nonce"))
+        .and(body_string_contains("txt_password=synthetic-password"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("welcome")
+                .insert_header("set-cookie", "sid=second; Path=/portal/"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Relogged
+    );
+    drop(expired);
+    assert_eq!(
+        manager
+            .get_session(&token)
+            .await
+            .unwrap()
+            .unwrap()
+            .expires_at,
+        before.expires_at
+    );
+    assert!(
+        manager
+            .connection(&token)
+            .await
+            .unwrap()
+            .unwrap()
+            .cookies
+            .values()
+            .iter()
+            .any(|value| value == "second")
+    );
+    Mock::given(method("GET"))
+        .and(query_param("mod", "logout"))
+        .and(header_exists("cookie"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(manager.destroy_session(&token).await.unwrap());
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Missing
+    );
+}
+
+#[laravel::test(app = portal_app)]
+async fn keep_alive_leaves_transient_failures_retryable_and_expires_a_session_without_credentials(
+    _app: Application,
+) {
+    let server = MockServer::start().await;
+    login_page(&server, 1).await;
+    login_post().expect(1).mount(&server).await;
+    let success = dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    let manager = PortalSessionManager::new(test_client(&server, true));
+    let (token, _) = manager
+        .create_session("202301001", "synthetic-password", true)
+        .await
+        .unwrap();
+    drop(success);
+    manager.forget_stored_credentials(&token).await.unwrap();
+    let unavailable = dashboard()
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(
+        manager.keep_alive(&token).await,
+        Err(PortalError::Connection)
+    );
+    assert!(
+        manager
+            .get_session(&token)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_active
+    );
+    drop(unavailable);
+    let _expired = dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(LOGIN_FORM))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Expired
+    );
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Inactive
+    );
+    assert!(manager.connection(&token).await.unwrap().is_none());
+}
+
+#[laravel::test(app = portal_app)]
+async fn expired_local_idle_session_does_not_ping_upstream(_app: Application) {
+    let server = MockServer::start().await;
+    login_page(&server, 1).await;
+    login_post().expect(1).mount(&server).await;
+    dashboard()
+        .respond_with(ResponseTemplate::new(200).set_body_string(DASHBOARD))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut client = test_client(&server, true);
+    std::sync::Arc::get_mut(&mut client.config)
+        .unwrap()
+        .session_idle_timeout = 0;
+    let manager = PortalSessionManager::new(client);
+    let (token, _) = manager
+        .create_session("202301001", "synthetic-password", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        manager.keep_alive(&token).await.unwrap(),
+        KeepAliveOutcome::Idle
+    );
+    assert!(!manager.validate_session(&token).await.unwrap());
+}
+
+#[laravel::test(app = portal_app)]
+async fn credentials_decrypt_with_php_serialization_and_reject_wrong_lengths(_app: Application) {
+    let json =
+        r#"{"username":"202301001","password":"sintétik\";","created_at":"2026-01-01T00:00:00Z"}"#;
+    let serialized = format!("s:{}:\"{json}\";", json.len());
+    let encrypted = crypt::encrypt_string(&serialized).unwrap();
+    let credentials = Credentials::decrypt(&encrypted).unwrap();
+    assert_eq!(credentials.username, "202301001");
+    assert_eq!(credentials.password, "sintétik\";");
+    let resealed = credentials.encrypt().unwrap();
+    assert_eq!(crypt::decrypt_string(&resealed).unwrap(), serialized);
+    assert_eq!(unwrap_php_serialized_string(r#"s:2:"é";"#).unwrap(), "é");
+    for malformed in [
+        r#"s:1:"é";"#,
+        r#"a:0:{}"#,
+        r#"s:+1:"x";"#,
+        r#"s:1:"x";junk"#,
+        r#"s:99999999999999999999999999:"";"#,
+    ] {
+        assert_eq!(
+            unwrap_php_serialized_string(malformed),
+            Err(PortalError::InvalidCredentialsPayload)
+        );
+    }
+}
+
+#[test]
+fn url_allowlist_guards_origin_and_canonicalizes_static_files() {
+    let config = PortalConfig::from_env(&Env::default());
+    let guard = PortalUrlGuard::new(&config).unwrap();
+    let base = Url::parse(&config.base_url).unwrap();
+    let reference = base.join("/portal/mahasiswa/?old=value").unwrap();
+    let action = guard
+        .resolve("?mod=loginact&amp;type=student", &reference)
+        .unwrap();
+    assert_eq!(action.query(), Some("mod=loginact&type=student"));
+    for url in [
+        "//outside.invalid/path",
+        "http://my.cic.ac.id/",
+        "https://user@my.cic.ac.id/",
+        "https://my.cic.ac.id:999/",
+    ] {
+        assert_eq!(guard.resolve(url, &reference), Err(PortalError::InvalidUrl));
+    }
+    let file = guard
+        .assert_campus_file_url("../files/modul/../soal/Ujian Satu.pdf#page=2")
+        .unwrap();
+    assert_eq!(file.path(), "/portal/files/soal/Ujian%20Satu.pdf");
+    for url in [
+        "files/soal/notes.pdf?mod=logout",
+        "files/soal/x.php.pdf",
+        "files/%252e%252e/sipandai/index.php",
+        "files/soal/..%5c..%5csipandai%5cindex.php",
+        "https://outside.invalid/portal/files/soal/x.pdf",
+    ] {
+        assert!(guard.campus_file_url(url).is_none());
+    }
+}
+
+#[test]
+fn fetch_policy_is_local_and_nesting_never_removes_freshness_or_increases_delay() {
+    let policy = PortalFetchPolicy::new(&PortalConfig::from_env(&Env::default()));
+    let shorter = policy
+        .with_fresh(true)
+        .with_request_delay(Duration::from_millis(250));
+    let nested = shorter
+        .with_fresh(false)
+        .with_request_delay(Duration::from_millis(500));
+    assert!(nested.forces_fresh());
+    assert_eq!(nested.request_delay(), Duration::from_millis(250));
+    assert!(!policy.forces_fresh());
+    assert_eq!(policy.request_delay(), Duration::from_secs(1));
+}
+
+#[test]
+fn recorder_is_opt_in_and_sanitizes_html_before_writing() {
+    let target = tempfile::tempdir().unwrap();
+    let mut config = PortalConfig::from_env(&Env::default());
+    config.debug.capture_path = target.path().display().to_string();
+    let ctx = RecordingContext {
+        names: vec!["Example Student".to_owned()],
+        student_ids: vec!["202301001".to_owned()],
+        emails: vec!["real@example.org".to_owned()],
+        uploaded_file_names: vec!["My Work.pdf".to_owned()],
+        secrets: vec!["private-session".to_owned()],
+        ..RecordingContext::default()
+    };
+    let html = r#"<table><tr><th>Dosen</th><th>Kelas</th></tr><tr><td>Lecturer Name, M.Kom.</td><td>A</td></tr></table>
+        <input name="csrf_token" value="unexpected-secret"><input name="control_id" value="17">
+        <p><strong>Example</strong> Student 202301001 real@example.org +6281234567890</p>
+        <a href="files/My%20Work.pdf?PHPSESSID=private-session">My Work.pdf</a>
+        <script>const data = "unidentified-secret";</script>"#;
+    assert!(
+        PortalResponseRecorder::new(&config, false)
+            .record("assignment", html, &ctx)
+            .is_none()
+    );
+    config.debug.record_action_responses = true;
+    assert!(!PortalResponseRecorder::new(&config, true).is_enabled());
+    config.debug.allow_in_production = true;
+    let recorder = PortalResponseRecorder::new(&config, true);
+    assert!(
+        recorder
+            .record("assignment", html, &RecordingContext::default())
+            .is_none()
+    );
+    assert!(recorder.record("assignment", "", &ctx).is_none());
+    let output = recorder.record("../Assignment", html, &ctx).unwrap();
+    assert_eq!(output.parent().unwrap(), target.path().join("assignment"));
+    let sanitized = fs::read_to_string(output).unwrap();
+    for sensitive in [
+        "Example",
+        "Student",
+        "202301001",
+        "real@example.org",
+        "6281234567890",
+        "My Work",
+        "My%20Work",
+        "private-session",
+        "unexpected-secret",
+        "unidentified-secret",
+        "Lecturer Name",
+    ] {
+        assert!(
+            !sanitized.contains(sensitive),
+            "did not sanitize {sensitive}"
+        );
+    }
+    for value in [
+        "MAHASISWA UJI",
+        "20990000001",
+        "mahasiswa@example.test",
+        "berkas-unggahan.pdf",
+        "SANITIZED_TOKEN",
+        "Dosen Uji A, M.Kom.",
+        "value=\"17\"",
+        "<table>",
+    ] {
+        assert!(sanitized.contains(value), "missing {value}");
+    }
+    config.debug.capture_path = target.path().join("not-a-directory").display().to_string();
+    fs::write(&config.debug.capture_path, "").unwrap();
+    assert!(
+        PortalResponseRecorder::new(&config, false)
+            .record("assignment", html, &ctx)
+            .is_none()
+    );
+}
