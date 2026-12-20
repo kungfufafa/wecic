@@ -5,6 +5,8 @@ pub mod middleware;
 pub(crate) mod portal;
 pub mod rate_limit;
 pub mod requests;
+#[path = "controllers/web_portal/mod.rs"]
+pub(crate) mod web_portal;
 
 use laravel::foundation::ApplicationBuilder;
 
