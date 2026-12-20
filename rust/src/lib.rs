@@ -1,7 +1,9 @@
 pub mod app;
 pub mod auth;
 pub mod config;
+pub mod console;
 pub mod factories;
+pub mod jobs;
 pub mod models;
 pub mod notebook;
 pub mod notifications;
