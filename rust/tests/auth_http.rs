@@ -282,7 +282,22 @@ async fn mobile_sessions_do_not_mix_with_browser_data_or_emit_cookies() {
         .token("2|stale")
         .await
         .assert_status(401);
-    assert_eq!(*revoked.lock().unwrap(), [2]);
+    assert!(revoked.lock().unwrap().is_empty());
+    sessions
+        .write(
+            "missing",
+            json!({"campus_session_token":"now-local"}).to_string(),
+            LIFETIME,
+            &Identity::default(),
+            Write::New,
+        )
+        .await
+        .unwrap();
+    app.get("/api/v1/test/session")
+        .token("2|stale")
+        .await
+        .assert_ok()
+        .assert_json_path("token", "now-local");
     app.get("/api/v1/test/user")
         .token("1|current")
         .await

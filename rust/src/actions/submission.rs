@@ -73,7 +73,7 @@ impl SipandaiSubmissionService {
         }
     }
 
-    pub(super) fn upload_window(&self) -> Duration {
+    pub(crate) fn upload_window(&self) -> Duration {
         self.client
             .request_chain_timeout(true, Some(self.upload_timeout))
             .saturating_add(

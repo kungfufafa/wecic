@@ -344,6 +344,16 @@ class PortalMobileTokenAuthTest extends TestCase
         $this->assertNull($pushToken->portal_mobile_session_id, 'The install keeps getting the student\'s pushes until it logs out.');
     }
 
+    public function test_a_token_without_a_local_session_record_is_not_revoked(): void
+    {
+        $issued = app(PortalMobileSessions::class)->issue(str_repeat('r', 40));
+
+        $this->withToken($issued['token'])->getJson('/api/notifications/unread-count')->assertUnauthorized();
+
+        $this->assertModelExists($issued['mobile_session']);
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+    }
+
     public function test_a_failed_session_check_keeps_the_token(): void
     {
         $token = $this->loginForToken();

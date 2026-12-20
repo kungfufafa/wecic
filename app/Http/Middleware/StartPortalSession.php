@@ -126,7 +126,13 @@ class StartPortalSession extends StartSession
         $mobileSession = self::mobileSession($request);
 
         if ($mobileSession !== null && ! $session->has('campus_session_token')) {
-            app(PortalMobileSessions::class)->revoke($mobileSession);
+            // A missing payload may belong to the Rust runtime's session store.
+            $stored = $session->getHandler()->read($session->getId());
+
+            if (is_string($stored) && $stored !== '') {
+                app(PortalMobileSessions::class)->revoke($mobileSession);
+            }
+
             $request->attributes->remove(self::MOBILE_SESSION);
         }
 
