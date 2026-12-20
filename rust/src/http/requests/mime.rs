@@ -149,6 +149,7 @@ fn text_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 2 {
         return None;
     }
+    let raw = bytes;
     let text;
     let bytes = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
         let (units, remainder) = bytes[2..].as_chunks::<2>();
@@ -188,7 +189,7 @@ fn text_mime(bytes: &[u8]) -> Option<&'static str> {
     .any(|signature| prefix.starts_with(signature))
         || matches!(start.first(), Some(b'{' | b'['))
             && serde_json::from_slice::<serde_json::Value>(start).is_ok()
-        || is_csv(bytes)
+        || is_csv(raw)
     {
         return None;
     }
@@ -196,11 +197,33 @@ fn text_mime(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn is_csv(bytes: &[u8]) -> bool {
-    let mut rows = bytes.trim_ascii_end().split(|&byte| byte == b'\n');
-    let commas = |row: &[u8]| row.iter().filter(|&&byte| byte == b',').count();
-    let Some(first) = rows.next() else {
-        return false;
-    };
-    let columns = commas(first);
-    columns > 0 && rows.clone().next().is_some() && rows.all(|row| commas(row) == columns)
+    let mut bytes = bytes.iter().copied().peekable();
+    let mut completed_rows = 0;
+    let mut expected_commas = 0;
+    let mut commas = 0;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'"' => {
+                while let Some(quoted) = bytes.next() {
+                    if quoted == b'"' && bytes.next_if_eq(&b'"').is_none() {
+                        break;
+                    }
+                }
+            }
+            b',' => commas += 1,
+            b'\n' => {
+                if commas == 0 || (completed_rows > 0 && commas != expected_commas) {
+                    return false;
+                }
+                completed_rows += 1;
+                if completed_rows == 10 {
+                    break;
+                }
+                expected_commas = commas;
+                commas = 0;
+            }
+            _ => {}
+        }
+    }
+    completed_rows >= 2
 }

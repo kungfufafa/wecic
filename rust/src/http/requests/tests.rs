@@ -945,6 +945,24 @@ async fn notebook_mimes_use_content_and_first_symfony_extension(app: Application
             false,
         ),
         ("document.txt", b"a,b,c\n1,2,3\n4,5,6\n".to_vec(), false),
+        (
+            "prose.txt",
+            b"First, this is a full sentence.\nSecond, this is another sentence.".to_vec(),
+            true,
+        ),
+        (
+            "prose.txt",
+            b"First, this is a full sentence.\nSecond, this is another sentence.\n".to_vec(),
+            false,
+        ),
+        ("quoted.txt", b"\"a,b\"\n\"c,d\"\n".to_vec(), true),
+        ("quoted.txt", b"\"a\nb\",c\nd,e\n".to_vec(), false),
+        ("footer.txt", b"a,b\nc,d\nfooter".to_vec(), false),
+        (
+            "many-rows.txt",
+            [b"a,b\n".repeat(10), b"footer\n".to_vec()].concat(),
+            false,
+        ),
         ("empty.txt", Vec::new(), false),
         ("word.bin", zip_fixture(&["word/document.xml"]), true),
         (
