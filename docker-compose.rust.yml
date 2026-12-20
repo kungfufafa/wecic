@@ -24,7 +24,7 @@ services:
 
   rust-worker:
     <<: *rust-service
-    command: ["queue:work", "redis", "--queue=${RUST_QUEUE_NAME:-rust-default}"]
+    command: ["queue:work", "redis", "--queue=sessions,default,background,${RUST_QUEUE_NAME:-rust-default}"]
     healthcheck:
       disable: true
 
