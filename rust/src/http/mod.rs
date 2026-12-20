@@ -8,6 +8,9 @@ pub mod requests;
 #[path = "controllers/web_portal/mod.rs"]
 pub(crate) mod web_portal;
 
+#[path = "controllers/portal_data/mod.rs"]
+pub(crate) mod portal_data;
+
 use laravel::foundation::ApplicationBuilder;
 
 use crate::config::portal::PortalConfig;

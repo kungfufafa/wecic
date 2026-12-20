@@ -44,6 +44,7 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .api(portal_routes)
                 .api(move |route| routes::api_notebook::routes(route, &notebook_config))
+                .api(routes::api_portal_data::routes(config))
                 .health("/up");
             demo::register_routes(routing, config);
             routing.web(routes::web_portal::routes);
