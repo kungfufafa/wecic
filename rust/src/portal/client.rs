@@ -2,6 +2,7 @@ use super::cookies::PortalCookies;
 use super::login_html::LoginHtml;
 use super::{PortalError, PortalUrlGuard};
 use crate::config::portal::PortalConfig;
+use crate::demo::Mode;
 use regex::Regex;
 use reqwest::header::{
     ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, HeaderMap, HeaderValue, LOCATION, ORIGIN, REFERER,
@@ -25,6 +26,7 @@ pub struct PortalClient {
     pub(super) config: Arc<PortalConfig>,
     guard: PortalUrlGuard,
     configure_transport: Arc<dyn Fn(ClientBuilder) -> ClientBuilder + Send + Sync>,
+    sandbox: Option<Mode>,
 }
 
 #[derive(Clone)]
@@ -32,6 +34,8 @@ pub struct PortalConnection {
     http: Client,
     guard: PortalUrlGuard,
     pub(super) cookies: Arc<PortalCookies>,
+    config: Arc<PortalConfig>,
+    sandbox: Option<Mode>,
 }
 
 pub struct LoginResult {
@@ -54,10 +58,12 @@ impl PortalClient {
     }
 
     pub(super) fn with_guard(config: PortalConfig, guard: PortalUrlGuard) -> Self {
+        let sandbox = Mode::current();
         Self {
             config: Arc::new(config),
             guard,
             configure_transport: Arc::new(|builder| builder),
+            sandbox,
         }
     }
 
@@ -123,7 +129,15 @@ impl PortalClient {
             http,
             guard: self.guard.clone(),
             cookies,
+            config: self.config.clone(),
+            sandbox: Mode::current().or(self.sandbox),
         })
+    }
+
+    pub(super) fn sandbox_connection(&self, mode: Mode) -> Result<PortalConnection, PortalError> {
+        let mut connection = self.connect(PortalCookies::default())?;
+        connection.sandbox = Some(mode);
+        Ok(connection)
     }
 
     pub async fn login(&self, username: &str, password: &str) -> Result<LoginResult, PortalError> {
@@ -260,6 +274,9 @@ impl PortalConnection {
                     != Some(request.url())
             {
                 return Err(PortalError::InvalidUrl);
+            }
+            if let Some(mode) = Mode::current().or(self.sandbox) {
+                return mode.respond(&self.config, &self.guard, &request).await;
             }
             let previous = request
                 .try_clone()
