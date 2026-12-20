@@ -597,6 +597,65 @@ async fn archived_source_import_filters_by_owner_and_can_retry_missing_blob(app:
     assert_eq!(db::table("notebook_sources").count().await.unwrap(), 1);
 }
 
+#[laravel::test]
+async fn automatic_source_waits_and_refunds_read_when_provider_rejects_model() {
+    use laravel::db::{self, values};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error":{"code":"model_not_found"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let app = builder()
+        .with_envs([
+            ("NOTEBOOK_AI_PROVIDER", "openai".to_owned()),
+            ("OPENAI_COMPATIBLE_API_KEY", "test-key".to_owned()),
+            ("OPENAI_COMPATIBLE_MODEL", "test-model".to_owned()),
+            ("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri())),
+            ("OPENAI_COMPATIBLE_IMAGE_INPUT", "true".to_owned()),
+        ])
+        .create();
+    app.boot().await.unwrap();
+    app.scope(async || {
+        let _disk = laravel::storage::fake("local").unwrap();
+        laravel::storage::disk("local").unwrap()
+            .put("portal-archive/ab/abcdef", b"image".as_slice()).await.unwrap();
+        seed_campus("auto-read").await;
+        let owner = "student_auto_read";
+        let owner_key = format!("portal_owner_{}", hash_sanctum_token("auto-read"));
+        laravel::cache::put(&owner_key, owner, 1.hours()).await.unwrap();
+        db::table("notebooks")
+            .insert(values! {"id":1_i64,"owner_hash":owner,"kind":"course","title":"Course"})
+            .await.unwrap();
+        db::table("portal_archived_files").insert(values! {
+            "id":1_i64,"owner_hash":owner,"kind":"modul","source_url":"https://portal.invalid/image",
+            "filename":"slide.png","mime":"image/png","size":5_i64,"sha256":"abcdef","archived_at":laravel::now().timestamp(),
+        }).await.unwrap();
+        db::table("notebook_sources").insert(values! {
+            "id":1_i64,"notebook_id":1_i64,"portal_archived_file_id":1_i64,
+            "kind":"archived_file","status":"pending","title":"Slide","mime":"image/png",
+        }).await.unwrap();
+        let session = json!({"campus_session_token":"auto-read","_token":"csrf"});
+        app.post("/api/ai-consent").header("x-csrf-token","csrf")
+            .with_session(session.clone()).json(json!({"accept":true})).await.assert_ok();
+        app.get("/api/v1/notebooks/1").with_session(session).await.assert_ok()
+            .assert_json_path("data.sources.0.status","pending")
+            .assert_json_path_where("data.sources.0.error", |value: String| value.contains("sedang tidak bisa dipakai"));
+        let source = app::models::NotebookSource::find(1).await.unwrap().unwrap();
+        assert!(source.queued_at.is_none());
+        assert!(source.requested_at.is_none());
+        let date = laravel::now().timestamp().to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(7))).date();
+        assert_eq!(laravel::cache::get(&format!("notebook-reads:{owner}:{date}")).await.unwrap(), Some(0_u32));
+    }).await;
+    server.verify().await;
+}
+
 #[laravel::test(app = app)]
 async fn notes_copy_text_and_quiz_practice_scores_server_side(app: Application) {
     use laravel::db::{self, values};

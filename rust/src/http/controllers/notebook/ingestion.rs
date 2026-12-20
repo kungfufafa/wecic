@@ -9,7 +9,8 @@ use crate::config::portal::PortalConfig;
 use crate::models::{
     Notebook, NotebookChunk, NotebookDismissal, NotebookSource, PortalArchivedFile,
 };
-use crate::notebook::documents::SourceReader;
+use crate::notebook::ai::AiError;
+use crate::notebook::documents::{SourceError, SourceReader};
 
 use super::{library, settings::OwnerSettings, sources::stalled};
 
@@ -394,27 +395,32 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
     if by_model && automatic && !reader.model_is_usable() {
         return mark(source.id, true, WAIT_AI).await;
     }
-    if by_model
-        && reader.model_is_usable()
-        && !library::spend_read(&notebook.owner_hash, automatic).await?
-    {
-        return mark(
-            source.id,
-            automatic,
-            if automatic {
-                WAIT_READS
-            } else {
-                "Kuota baca berkas dengan AI hari ini sudah habis. Ketuk \"Baca ulang\" besok."
-            },
-        )
-        .await;
-    }
+    let debit = if by_model && reader.model_is_usable() {
+        match library::spend_read(&notebook.owner_hash, automatic).await? {
+            Some(key) => Some(key),
+            None => return mark(
+                source.id,
+                automatic,
+                if automatic {
+                    WAIT_READS
+                } else {
+                    "Kuota baca berkas dengan AI hari ini sudah habis. Ketuk \"Baca ulang\" besok."
+                },
+            )
+            .await,
+        }
+    } else {
+        None
+    };
     match reader.read(&body, mime, &filename).await {
         Ok(read) => {
             let chat = providers.chat();
             let summarize = consent
                 && chat.is_usable()
-                && (by_model || library::spend_read(&notebook.owner_hash, automatic).await?);
+                && (by_model
+                    || library::spend_read(&notebook.owner_hash, automatic)
+                        .await?
+                        .is_some());
             library::index(
                 notebook.id,
                 source.id,
@@ -424,7 +430,20 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
             )
             .await
         }
-        Err(error) => mark(source.id, false, &error.to_string()).await,
+        Err(error) => {
+            if matches!(
+                error,
+                SourceError::Ai(AiError::Misconfigured(_) | AiError::NotConfigured(_))
+            ) {
+                if let Some(key) = debit {
+                    cache::decrement(&key, 1).await?;
+                }
+                if automatic {
+                    return mark(source.id, true, WAIT_AI).await;
+                }
+            }
+            mark(source.id, false, &error.to_string()).await
+        }
     }
 }
 

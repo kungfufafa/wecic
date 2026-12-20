@@ -47,9 +47,9 @@ pub(super) fn source_limit(notebook: &Notebook) -> usize {
     .max(1)
 }
 
-pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<bool> {
+pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<Option<String>> {
     let key = format!("notebook-reads:{owner}:{}", today());
-    cache::lock(&format!("{key}:lock"), 5.seconds())?
+    let spent = cache::lock(&format!("{key}:lock"), 5.seconds())?
         .block(5.seconds())
         .get(|| async {
             let used = cache::get::<u32>(&key).await?.unwrap_or_default();
@@ -66,7 +66,8 @@ pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<bool> {
             cache::increment_or_add(&key, 1, Duration::from_secs(86_400)).await?;
             Ok(true)
         })
-        .await
+        .await?;
+    Ok(spent.then_some(key))
 }
 
 pub(super) async fn insert_source(notebook: i64, fields: Values) -> Result<i64> {
@@ -103,7 +104,7 @@ pub(super) async fn add_text(
         .filter(|provider| provider.is_usable());
     let summarize = if let Some(provider) = provider
         && settings.processors()?.granted(&notebook.owner_hash).await?
-        && spend_read(&notebook.owner_hash, false).await?
+        && spend_read(&notebook.owner_hash, false).await?.is_some()
     {
         Some(provider)
     } else {
