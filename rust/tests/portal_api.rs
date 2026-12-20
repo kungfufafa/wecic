@@ -4,7 +4,7 @@ use app::auth::sanctum::hash_sanctum_token;
 use app::config::portal::PortalConfig;
 use app::models::{PortalNotification, PortalPushToken};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use laravel::db::{self, values};
+use laravel::db::{self, col, values};
 use laravel::testing::prelude::*;
 use laravel::{Application, Result, cache};
 use serde_json::{Value, json};
@@ -267,8 +267,13 @@ async fn account_deletion_removes_php_uploads_and_legacy_rust_copies(
                 .json(json!({"confirm": true}))
                 .await
                 .assert_ok()
-                .assert_json_path("data.notebooks", 1)
                 .assert_json_path("data.outbox", 1);
+            assert!(
+                !db::table("notebooks")
+                    .filter(col("id").eq(notebook))
+                    .exists()
+                    .await?
+            );
             assert!(!legacy.exists(&rust_queue).await?);
             for path in [&upload, attachment] {
                 assert!(!root.path().join(path).exists());
