@@ -20,7 +20,7 @@ postgres = ["laravel/database-postgres"]
 
 [dependencies]
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["now", "std"] }
 cookie = "0.18"
 cookie_store = "0.22"
 hex = "0.4"
@@ -33,13 +33,16 @@ percent-encoding = "2"
 quick-xml = "0.39.4"
 rand = "0.10"
 regex = "1"
-reqwest = { version = "0.13", features = ["cookies", "form", "gzip", "brotli", "deflate", "json"] }
+reqwest = { version = "0.13", features = ["cookies", "form", "gzip", "brotli", "deflate", "json", "multipart"] }
 scraper = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.10"
 sha2 = "0.10"
+subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["time"] }
+url = "2"
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

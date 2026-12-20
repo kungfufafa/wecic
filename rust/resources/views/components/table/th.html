@@ -1,0 +1,5 @@
+{# A header cell (app.ui.th); scope="col" unless the page says otherwise. #}
+{% macro th(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<th {{ attrs.merge({'scope': 'col'}).merge({"class": 'h-10 whitespace-nowrap border-b border-border bg-surface/35 px-4 text-start text-xs font-medium text-ink-subtle'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</th>
+{% endmacro %}

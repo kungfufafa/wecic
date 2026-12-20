@@ -1,0 +1,9 @@
+{# A page's main action bar: floating above the bottom navigation on a
+    phone, in the flow from lg up (app.ui.stickyAction). data-sticky-action
+    makes the shell leave room for it (resources/css/app.css). #}
+{% macro sticky_action(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<div {{ attrs.merge({"class": 'fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-30 rounded-xl border border-border bg-panel p-2.5 shadow-float lg:static lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none'}) }} data-sticky-action>
+    {{ caller() if caller is defined else slot|default("", true) }}
+</div>
+{% endmacro %}

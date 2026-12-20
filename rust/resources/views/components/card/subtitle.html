@@ -1,0 +1,5 @@
+{# The line under a card title (app.ui.cardSubtitle). #}
+{% macro subtitle(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<p {{ attrs.merge({"class": 'mt-0.5 text-[13px] text-ink-muted'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</p>
+{% endmacro %}

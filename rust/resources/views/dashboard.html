@@ -1,0 +1,55 @@
+{% extends "layouts/app.html" %}
+{% set route_name = "dashboard" %}
+
+{% block title %}Beranda{% endblock %}
+{% block page_id %}dashboard{% endblock %}
+
+{# The Beranda. Each widget is a partial in resources/views/dashboard/widgets
+    with its script part in resources/views/dashboard/scripts (same name, or
+    the section it fills: hero → period, actions → action-center). The
+    greeting header (hero) opens the page in place of an <x-page-hero>. #}
+
+{% block content %}
+    {% include "dashboard/widgets/hero.html" %}
+
+    {# Everything queued while offline (attendance, uploads): not at the portal yet. #}
+    <div class="mb-6 hidden" data-outbox-list data-outbox-heading="Antrean offline"></div>
+
+    {# The DOM follows the §4.2 mobile order (actions, today, assignments,
+        metrics, announcements), so focus and reading order match the screen.
+        arrange-columns moves the widgets, so the DOM keeps matching the
+        screen there too: from lg the KPI strip (metrics) comes first, under
+        the greeting header; from xl it spans the 12-column grid and the rest
+        is a bento of the main column (today's timeline, tasks) and the
+        aside (action centre, announcements). #}
+    <div class="flex flex-col gap-6 xl:grid xl:grid-cols-12 xl:items-start" data-dashboard-layout>
+        <div class="hidden min-w-0 xl:col-span-8 xl:flex xl:flex-col xl:gap-6" data-dashboard-column="main"></div>
+        <div class="hidden min-w-0 xl:col-span-4 xl:flex xl:flex-col xl:gap-6" data-dashboard-column="aside"></div>
+
+        {% include "dashboard/widgets/actions.html" %}
+        {% include "dashboard/widgets/today.html" %}
+        {% include "dashboard/widgets/assignments.html" %}
+        {% include "dashboard/widgets/metrics.html" %}
+        {% include "dashboard/widgets/announcements.html" %}
+    </div>
+    {% include "dashboard/arrange-columns.html" %}
+{% endblock %}
+
+{# One DOMContentLoaded handler for the whole page: its parts share one
+    scope, so they are included in this order (setup first, load last). #}
+{% block scripts %}
+    <script>
+        document.addEventListener('DOMContentLoaded', async () => {
+            {% include "dashboard/scripts/setup.html" %}
+            {% include "dashboard/scripts/period.html" %}
+            {% include "dashboard/scripts/metrics.html" %}
+            {% include "dashboard/scripts/action-center.html" %}
+            {% include "dashboard/scripts/announcements.html" %}
+            {% include "dashboard/scripts/today.html" %}
+            {% include "dashboard/scripts/assignments.html" %}
+            {% include "dashboard/scripts/secondary-refresh.html" %}
+            {% include "dashboard/scripts/new-day.html" %}
+            {% include "dashboard/scripts/load.html" %}
+        });
+    </script>
+{% endblock %}

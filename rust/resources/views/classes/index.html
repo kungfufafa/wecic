@@ -1,0 +1,142 @@
+{% extends "layouts/app.html" %}
+{% from "components/button.html" import button %}
+{% from "components/card/index.html" import card %}
+{% from "components/icon.html" import icon as draw_icon %}
+{% from "components/empty-state.html" import empty_state %}
+{% from "components/input.html" import input %}
+{% from "components/metric.html" import metric %}
+{% from "components/page-hero.html" import page_hero %}
+{% from "components/section.html" import section %}
+{% from "components/skeleton.html" import skeleton %}
+{% from "components/spinner.html" import spinner %}
+{% from "components/stat-strip.html" import stat_strip %}
+{% from "components/view-tab.html" import view_tab %}
+{% from "components/view-tabs.html" import view_tabs %}
+{% from "components/data/routes.html" import route_paths %}
+{% set route_name = "class.index" %}
+
+{% block title %}Jadwal & Kelas Perkuliahan{% endblock %}
+{% block page_id %}class-index{% endblock %}
+
+{# Jadwal & Kelas: the hero (with the Ujian link), the KPI strip, the week
+    strip that filters by day, the Grid, Timeline and Daftar views, and the
+    class detail modal (in classes/index/widgets).
+    The script is split into parts in resources/views/classes/index/scripts. #}
+{% block content %}
+    {% set page_hero_actions %}
+            {% call button(href=url(route_paths['exam.index']), variant="secondary", size="sm", attrs={"class": "relative"}) %}
+                {{ draw_icon(name="exam", size="sm") }}
+                Ujian
+                <span class="pointer-events-none absolute -end-2 -top-1.5 h-4 min-w-4 rounded-full bg-danger px-1 text-center text-[11px] font-medium leading-4 text-white tabular-nums ring-2 ring-panel data-[tone=brand]:bg-brand data-[tone=info]:bg-brand data-[tone=warning]:bg-warning data-[tone=warning]:text-amber-950 data-[variant=dot]:h-2.5 data-[variant=dot]:min-w-2.5 data-[variant=dot]:px-0 hidden" data-nav-badge="exam"></span>
+            {% endcall %}
+        {% endset %}
+    {{ page_hero(title="Jadwal & Kelas", actions=page_hero_actions) }}
+
+    {% call stat_strip(kpi=true, attrs={"id": "class-summary", "class": "mb-6"}) %}
+        {% set metric_value %}{{ skeleton(attrs={"class": "h-7 w-10"}) }}{% endset %}
+        {{ metric(label="Kelas", value=metric_value, valueAttrs={"data-summary-value": ""}) }}
+        {% set metric_value %}{{ skeleton(attrs={"class": "h-7 w-16"}) }}{% endset %}
+        {{ metric(label="Semester", value=metric_value, valueAttrs={"class": "truncate text-lg! leading-snug sm:text-xl!", "data-summary-value": ""}) }}
+        {% set metric_value %}{{ skeleton(attrs={"class": "h-7 w-10"}) }}{% endset %}
+        {% set metric_note %}{% endset %}
+        {{ metric(label="Hari aktif", value=metric_value, valueAttrs={"id": "summary-active-days"}, note=metric_note, noteAttrs={"id": "summary-total-hours"}) }}
+        {% set metric_value %}{{ skeleton(attrs={"class": "h-7 w-10"}) }}{% endset %}
+        {% set metric_note %}{% endset %}
+        {{ metric(label="Hari ini", value=metric_value, valueAttrs={"id": "summary-today"}, note=metric_note, noteAttrs={"id": "summary-today-note"}) }}
+    {% endcall %}
+
+    <div class="flex flex-col gap-6">
+        {% call section(title="Minggu ini", titleId="class-week-title") %}
+            {# The week strip (scripts/summary): one cell per day inside a bordered strip, today marked with a dot. #}
+            <div id="day-summary-strip" class="grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-6">
+                {% for i in range(6) %}
+                    <div class="flex flex-col gap-2 bg-panel p-3.5 sm:p-4" aria-hidden="true">
+                        {{ skeleton(attrs={"class": "h-3.5 w-12"}) }}
+                        {{ skeleton(attrs={"class": "h-5 w-16"}) }}
+                    </div>
+                {% endfor %}
+            </div>
+        {% endcall %}
+
+        {% set section_aside %}
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    {% call view_tabs(as="div", attrs={"class": "shrink-0", "id": "view-mode-tabs", "role": "tablist"}) %}
+                        {% call view_tab(active=true, attrs={"data-view-target": "blocking", "aria-controls": "view-blocking", "id": "tab-blocking"}) %}
+                            {{ draw_icon(name="calendar", size="sm") }}
+                            <span>Grid</span>
+                        {% endcall %}
+                        {% call view_tab(attrs={"data-view-target": "timeline", "aria-controls": "view-timeline", "id": "tab-timeline"}) %}
+                            {{ draw_icon(name="clock", size="sm") }}
+                            <span>Timeline</span>
+                        {% endcall %}
+                        {% call view_tab(attrs={"data-view-target": "list", "aria-controls": "view-list", "id": "tab-list"}) %}
+                            {{ draw_icon(name="list-check", size="sm") }}
+                            <span>Daftar</span>
+                        {% endcall %}
+                    {% endcall %}
+
+                    <div class="relative flex w-full items-center sm:w-56 lg:w-64">
+                        <span class="pointer-events-none absolute start-3 top-1/2 z-10 -translate-y-1/2 text-ink-subtle">
+                            {{ draw_icon(name="search", size="sm") }}
+                        </span>
+                        {{ input(icon=true, attrs={"type": "search", "id": "class-search-input", "placeholder": "Cari kelas", "aria-label": "Cari mata kuliah, dosen, atau ruang", "autocomplete": "off"}) }}
+                    </div>
+                </div>
+            {% endset %}
+        {% call section(title="Jadwal", titleId="class-schedule-title", headingClass="", aside=section_aside, asideAttrs={"class": "mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"}) %}
+
+
+            <div id="view-blocking" class="view-panel" role="tabpanel" aria-labelledby="tab-blocking">
+                {% call card(attrs={"class": "overflow-hidden"}) %}
+                    <div id="blocking-grid-container" class="isolate overflow-x-auto">
+                        <div class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                            {{ spinner(attrs={"class": "text-ink-subtle"}) }}
+                            <p class="text-sm text-ink-subtle">Memuat jadwal...</p>
+                        </div>
+                    </div>
+                {% endcall %}
+            </div>
+
+            <!-- View Container 2: Timeline & Jam Kosong -->
+            <div id="view-timeline" class="view-panel hidden" role="tabpanel" aria-labelledby="tab-timeline">
+                <div id="timeline-container" class="flex flex-col gap-4">
+                    {{ empty_state(title="Memuat jadwal...", titleClass="font-normal! text-ink-subtle!") }}
+                </div>
+            </div>
+
+            <!-- View Container 3: Daftar Kelas Asli (List View) -->
+            <div id="view-list" class="view-panel hidden" role="tabpanel" aria-labelledby="tab-list">
+                <div class="flex flex-col gap-3" id="class-list">
+                    {{ empty_state(title="Memuat jadwal...", titleClass="font-normal! text-ink-subtle!") }}
+                </div>
+            </div>
+
+            <!-- Unscheduled / Flexible Classes Section (if any classes lack fixed day/time) -->
+            <div id="unscheduled-classes-container" class="mt-6 hidden">
+                <!-- Rendered if unscheduled classes exist -->
+            </div>
+        {% endcall %}
+    </div>
+
+    <!-- Interactive Class Detail Modal -->
+    {% include "classes/index/widgets/detail-modal.html" %}
+{% endblock %}
+
+{# One DOMContentLoaded handler for the whole page: its parts share one
+    scope, so they are included in this order (setup first, load last). #}
+{% block scripts %}
+    <script>
+        document.addEventListener('DOMContentLoaded', async () => {
+            {% include "classes/index/scripts/setup.html" %}
+            {% include "classes/index/scripts/parse.html" %}
+            {% include "classes/index/scripts/summary.html" %}
+            {% include "classes/index/scripts/grid.html" %}
+            {% include "classes/index/scripts/timeline.html" %}
+            {% include "classes/index/scripts/list.html" %}
+            {% include "classes/index/scripts/meetings.html" %}
+            {% include "classes/index/scripts/modal.html" %}
+            {% include "classes/index/scripts/view-modes.html" %}
+            {% include "classes/index/scripts/load.html" %}
+        });
+    </script>
+{% endblock %}
