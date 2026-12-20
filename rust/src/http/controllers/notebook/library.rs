@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use jiff::{ToSpan, tz::TimeZone};
-use laravel::db::{self, values};
+use laravel::db::{self, Values, values};
 use laravel::{Result, cache};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -69,6 +69,27 @@ pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<bool> {
         .await
 }
 
+pub(super) async fn insert_source(notebook: i64, fields: Values) -> Result<i64> {
+    let id = db::table(SOURCE_TABLE)
+        .insert_get_id(fields.set("notebook_id", notebook), "id")
+        .await?;
+    if let Some(mut ids) = Notebook::find(notebook)
+        .await?
+        .and_then(|notebook| notebook.context_source_ids)
+        .and_then(|ids| ids.as_array().cloned())
+        && !ids.iter().any(|value| super::integer(value) == Some(id))
+    {
+        ids.push(json!(id));
+        db::table("notebooks")
+            .filter(Notebook::id.eq(notebook))
+            .update(
+                values! {"context_source_ids":json!(ids),"updated_at":laravel::now().timestamp()},
+            )
+            .await?;
+    }
+    Ok(id)
+}
+
 pub(super) async fn add_text(
     notebook: &Notebook,
     title: &str,
@@ -89,11 +110,11 @@ pub(super) async fn add_text(
         None
     };
     let now = laravel::now().timestamp();
-    let id = db::table(SOURCE_TABLE).insert_get_id(values! {
-        "notebook_id":notebook.id, "kind":NotebookSource::KIND_TEXT, "mime":"text/plain",
+    let id = insert_source(notebook.id, values! {
+        "kind":NotebookSource::KIND_TEXT, "mime":"text/plain",
         "title":title.chars().take(255).collect::<String>(), "status":NotebookSource::STATUS_PROCESSING,
         "requested_at":now, "created_at":now, "updated_at":now,
-    }, "id").await?;
+    }).await?;
     index(
         notebook.id,
         id,

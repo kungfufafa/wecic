@@ -272,19 +272,18 @@ pub(super) async fn add_archive(
     } else {
         title.trim()
     };
-    let id = db::table(TABLE)
-        .insert_get_id(
-            values! {
-                "notebook_id":notebook.id,"kind":NotebookSource::KIND_ARCHIVED_FILE,
-                "portal_archived_file_id":file.id,"archived_source_url":file.source_url.as_str(),
-                "meeting_id":file.meeting_id.clone(),"meeting_number":file.meeting_number,
-                "title":title.chars().take(255).collect::<String>(),"mime":file.mime.as_str(),
-                "status":NotebookSource::STATUS_PENDING,"requested_at":requested.then_some(now),
-                "created_at":now,"updated_at":now,
-            },
-            "id",
-        )
-        .await?;
+    let id = library::insert_source(
+        notebook.id,
+        values! {
+            "kind":NotebookSource::KIND_ARCHIVED_FILE,
+            "portal_archived_file_id":file.id,"archived_source_url":file.source_url.as_str(),
+            "meeting_id":file.meeting_id.clone(),"meeting_number":file.meeting_number,
+            "title":title.chars().take(255).collect::<String>(),"mime":file.mime.as_str(),
+            "status":NotebookSource::STATUS_PENDING,"requested_at":requested.then_some(now),
+            "created_at":now,"updated_at":now,
+        },
+    )
+    .await?;
     Ok(Some(id))
 }
 
@@ -303,11 +302,11 @@ pub(super) async fn add_upload(
         .filter(|value| !value.is_empty())
         .unwrap_or("Berkas unggahan");
     let now = laravel::now().timestamp();
-    db::table(TABLE).insert_get_id(values! {
-        "notebook_id":notebook.id,"kind":NotebookSource::KIND_UPLOAD,"disk_path":path,
+    library::insert_source(notebook.id, values! {
+        "kind":NotebookSource::KIND_UPLOAD,"disk_path":path,
         "title":filename.chars().take(255).collect::<String>(),"mime":mime,
         "status":NotebookSource::STATUS_PENDING,"requested_at":now,"created_at":now,"updated_at":now,
-    }, "id").await
+    }).await
 }
 
 async fn mark(id: i64, wait: bool, reason: &str) -> Result<()> {

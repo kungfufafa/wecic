@@ -319,6 +319,17 @@ async fn notebook_update_selects_owned_sources_and_delete_clears_course(app: App
             "/class/x%2Fy?dosen_id=42&course_id=51",
         )
         .assert_json_path("data.context_source_ids", json!([1]));
+    app.post("/api/v1/notebooks/1/sources")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .json(json!({"type":"text","title":"New","content":"New source text"}))
+        .await
+        .assert_status(201);
+    app.get("/api/v1/notebooks/1")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.context_source_ids", json!([1, 4]));
     for (id, prefix, emptied) in [(1, "/api/v1", true), (3, "/api", false)] {
         app.delete(format!("{prefix}/notebooks/{id}"))
             .header("x-csrf-token", "csrf")
