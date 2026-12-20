@@ -368,7 +368,7 @@ fn assignments(data: &Value, now: &ZonedDateTime) -> Vec<ActionItem> {
                 .unwrap_or("/dashboard");
             let mut id = string(&assignment["meeting_id"]);
             if assignment["meeting_id"].is_null() {
-                id = super::payload::dedupe(&[course, material]);
+                id = super::legacy_keys::md5(&format!("{course}|{material}"));
             }
             let title = if course.is_empty() {
                 "Tugas belum dikumpulkan".into()
@@ -979,6 +979,27 @@ mod tests {
 
     fn now() -> ZonedDateTime {
         "2026-04-14T10:00:00+07:00[+07:00]".parse().unwrap()
+    }
+
+    #[test]
+    fn assignment_id_without_meeting_matches_php_md5() {
+        let reads = Snapshots::from([(
+            "assignments".into(),
+            Snapshot {
+                data: Some(json!({"assignments":[{
+                    "course_name": " Basis Data ",
+                    "material_title": "Normalisasi 🔬",
+                    "deadline_date": "2026-04-14",
+                    "deadline": "14 April 2026 12:30"
+                }]})),
+                ..Default::default()
+            },
+        )]);
+        let actions = action_center(&reads, &now(), false, "https://portal.example.test");
+        assert_eq!(
+            actions.items[0].id,
+            "assignment-0bc4a300498852ccedffd3ebc5898526"
+        );
     }
 
     #[test]
