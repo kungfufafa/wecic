@@ -1,0 +1,7 @@
+{# The padded content of a <x-card> (app.ui.cardBody). #}
+{% macro body(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<div {{ attrs.merge({"class": 'p-4 sm:p-5'}) }} data-slot="card-body">
+    {{ caller() if caller is defined else slot|default("", true) }}
+</div>
+{% endmacro %}

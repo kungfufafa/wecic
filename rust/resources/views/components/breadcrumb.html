@@ -1,0 +1,56 @@
+{# Where the page sits: "Akademik / KRS & Perwalian". `items` is a list of
+    labels or ['label' => …, 'href' => …] arrays, the last being the page
+    itself; without it the crumbs come from the current route
+    (resources/views/components/data/sections.php). `size="md"` is the top
+    bar's. Renders nothing when there is nothing to show. `icon` and
+    `section` are ignored (the crumbs carry no icon); delete them where you
+    see them. #}
+{% from "components/data/sections.html" import shell_map %}
+{% from "components/data/routes.html" import route_paths %}
+{% macro breadcrumb(items=none, size='sm', icon=false, section=none, routeName="", attrs=none) %}
+{% set attrs = attributes(attrs) %}
+{% set page = shell_map.pages[routeName]|default(none) %}
+{% set crumbs = namespace(values=[]) %}
+{% if items is not none %}
+    {% for item in items %}
+        {% if item is mapping %}
+            {% set label = item.label|default(item[0]|default('')) %}
+            {% set href = item.href|default(none) %}
+        {% elif item is sequence and item is not string %}
+            {% set label = item[0]|default('') %}
+            {% set href = none %}
+        {% else %}
+            {% set label = item %}
+            {% set href = none %}
+        {% endif %}
+        {% if label != '' %}
+            {% set crumbs.values = crumbs.values + [{'label': label, 'href': href}] %}
+        {% endif %}
+    {% endfor %}
+{% elif page is not none %}
+    {% for crumb in page.crumbs %}
+        {% set crumbs.values = crumbs.values + [{'label': crumb[0], 'href': url(route_paths[crumb[1]]) if crumb[1] is defined else none}] %}
+    {% endfor %}
+{% endif %}
+{% set crumbs = crumbs.values %}
+{% if crumbs %}
+    <nav {{ attrs.merge({"class": ('flex min-w-0 items-center text-sm text-ink-subtle' if size == 'md' else 'flex min-w-0 items-center text-xs text-ink-subtle')}) }} aria-label="Lokasi halaman" data-slot="breadcrumb">
+        <ol class="flex min-w-0 items-center gap-1.5">
+            {% for crumb in crumbs %}
+                <li class="flex min-w-0 items-center gap-1.5">
+                    {% if not loop.first %}
+                        <span class="shrink-0 text-ink-subtle/60" aria-hidden="true">/</span>
+                    {% endif %}
+                    {% if loop.last %}
+                        <span class="block truncate font-medium text-ink" aria-current="page">{{ crumb['label'] }}</span>
+                    {% elif crumb['href'] != none %}
+                        <a href="{{ crumb['href'] }}" class="-my-3.5 block truncate py-3.5 transition-colors hover:text-ink focus-visible:text-ink focus-visible:underline focus-visible:outline-none lg:my-0 lg:py-0">{{ crumb['label'] }}</a>
+                    {% else %}
+                        <span class="block truncate">{{ crumb['label'] }}</span>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ol>
+    </nav>
+{% endif %}
+{% endmacro %}

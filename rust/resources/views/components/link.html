@@ -1,0 +1,5 @@
+{# An inline text link (app.ui.link). #}
+{% macro link(href, slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<a href="{{ href }}" {{ attrs.merge({"class": 'font-medium text-brand-text underline-offset-4 hover:underline'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</a>
+{% endmacro %}

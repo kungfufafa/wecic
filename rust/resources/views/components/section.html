@@ -1,0 +1,54 @@
+{# A titled section of a page (h2 in app.ui.sectionTitle), labelled by its
+    heading. Pages space sections with `flex flex-col gap-6` (or space-y-6).
+    The heading is text only.
+
+    - With an `aside` slot the heading shares a row with it (a date, a
+      button); the slot's attributes style that row.
+    - Otherwise `count` (a number, or a named slot with the attributes its
+      script fills), `description` and `href` with `linkLabel` ("Lihat
+      semua") draw the heading row (app.ui.sectionHeading): the title with
+      its count as muted text after a dot ("Tugas · 14"), the description
+      under it, and the link, muted, on the right. An empty count hides,
+      dot and all.
+    - `headingClass` spaces the heading (or that row): mb-3 by default.
+    - `icon` and `accent` are ignored (headings carry no icon tile); delete
+      them where you see them. #}
+{% from "components/icon.html" import icon as draw_icon %}
+{% macro section(title, titleId, headingClass='mb-3', count=none, description=none, href=none, linkLabel='Lihat semua', icon=none, accent=none, aside=none, asideAttrs=none, countAttrs=none, slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+{% set hasCount = countAttrs != none or (count != none and count != '') %}
+{% set hasHeadingRow = hasCount or (description is not none and (description|string|trim) != "") or href != none %}
+<section {{ attrs }} aria-labelledby="{{ titleId }}">
+    {% if aside is not none %}
+        <div {{ attributes(asideAttrs) }}>
+            <h2 class="{{ ('text-sm font-semibold text-ink ' ~ ((headingClass if headingClass is defined and headingClass is not none else '')))|trim }}" id="{{ titleId }}">{{ title }}</h2>
+            {{ aside }}
+        </div>
+    {% elif hasHeadingRow %}
+        <div class="{{ ('flex items-end justify-between gap-3 ' ~ ((headingClass if headingClass is defined and headingClass is not none else '')))|trim }}" data-slot="section-heading">
+            <div class="min-w-0">
+                <div class="flex min-w-0 items-baseline gap-1.5">
+                    <h2 class="text-sm font-semibold text-ink" id="{{ titleId }}">{{ title }}</h2>
+                    {% if countAttrs != none %}
+                        <span {{ attributes(countAttrs).merge({"class": "text-sm text-ink-muted tabular-nums before:me-1.5 before:content-['·'] empty:hidden"}) }} data-slot="section-count">{{ count }}</span>
+                    {% elif hasCount %}
+                        <span class="text-sm text-ink-muted tabular-nums before:me-1.5 before:content-['·'] empty:hidden" data-slot="section-count">{{ count }}</span>
+                    {% endif %}
+                </div>
+                {% if (description is not none and (description|string|trim) != "") %}
+                    <p class="mt-0.5 text-[13px] text-ink-muted">{{ description }}</p>
+                {% endif %}
+            </div>
+            {% if href != none %}
+                <a href="{{ href }}" class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-sm text-[13px] font-medium text-ink-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 sm:min-h-0">
+                    {{ linkLabel }}
+                    {{ draw_icon(name="chevron-right", size="sm") }}
+                </a>
+            {% endif %}
+        </div>
+    {% else %}
+        <h2 class="{{ ('text-sm font-semibold text-ink ' ~ ((headingClass if headingClass is defined and headingClass is not none else '')))|trim }}" id="{{ titleId }}">{{ title }}</h2>
+    {% endif %}
+    {{ caller() if caller is defined else slot|default("", true) }}
+</section>
+{% endmacro %}

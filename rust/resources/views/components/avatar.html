@@ -1,0 +1,6 @@
+{# A round, gray initial (app.ui.avatar) or, with `size="lg"`, the large
+    round profile picture (app.ui.avatarLg). The slot is the initial or an <img>. #}
+{% macro avatar(size='md', slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<span {{ attrs.merge({"class": ('inline-flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface text-xl font-medium text-ink-muted [&_img]:size-full [&_img]:object-cover' if size == 'lg' else 'inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-surface text-xs font-medium text-ink-muted ring-1 ring-border')}) }}>{{ caller() if caller is defined else slot|default("", true) }}</span>
+{% endmacro %}

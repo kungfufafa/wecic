@@ -1,0 +1,47 @@
+{# The plain header a main page opens with (app.ui.pageHero…): the h1 and
+    its muted subtitle on the left, the `actions` slot (buttons) on the
+    right (under the text on a phone), a `meta` line of small muted facts,
+    and an underlined tab bar under it all. No band, no icon, no breadcrumb:
+    the top bar shows where the page sits.
+
+    - `title` is a string, or a named slot when the h1 needs its own id or
+      data-* (`<x-slot:title id="…">`); `subtitle` likewise.
+    - To customize the top bar breadcrumb, set `breadcrumb_items` in the
+      page or override the app layout's `breadcrumb` block.
+    - Slots: the default slot follows the subtitle, `meta` is the row of
+      small facts under it ("Diperbarui …", one badge), and `tabs` the
+      <x-view-tabs underline> or <x-academic-menu underline> under the header.
+    - The title, subtitle and meta print (a page
+      hides its tabs with <x-slot:tabs class="print:hidden">).
+    - `accent`, `icon`, `back` and `backLabel` are ignored (kept so older call sites still render);
+      delete them where you see them. #}
+{% macro page_hero(title=none, subtitle=none, accent=none, icon=none, back=none, backLabel='Kembali', titleAttrs=none, subtitleAttrs=none, meta=none, metaAttrs=none, actions=none, actionsAttrs=none, tabs=none, tabsAttrs=none, slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<header {{ attrs.merge({"class": 'mb-6'}) }} data-slot="page-hero">
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div class="min-w-0">
+            {% if titleAttrs != none %}
+                <h1 {{ attributes(titleAttrs).merge({"class": 'text-2xl font-semibold tracking-tight text-ink'}) }}>{{ title }}</h1>
+            {% else %}
+                <h1 class="text-2xl font-semibold tracking-tight text-ink">{{ title }}</h1>
+            {% endif %}
+            {% if subtitleAttrs != none %}
+                <p {{ attributes(subtitleAttrs).merge({"class": 'mt-1 text-sm text-ink-muted'}) }}>{{ subtitle }}</p>
+            {% elif (subtitle is not none and (subtitle|string|trim) != "") %}
+                <p class="mt-1 text-sm text-ink-muted">{{ subtitle }}</p>
+            {% endif %}
+            {{ caller() if caller is defined else slot|default("", true) }}
+            {% if meta is not none %}
+                <div {{ attributes(metaAttrs).merge({"class": 'mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted'}) }} data-slot="page-hero-meta">{{ meta }}</div>
+            {% endif %}
+        </div>
+        {% if actions is not none %}
+            <div {{ attributes(actionsAttrs).merge({"class": 'flex shrink-0 flex-wrap items-center gap-2'}) }} data-slot="page-hero-actions">{{ actions }}</div>
+        {% endif %}
+    </div>
+
+    {% if tabs is not none %}
+        <div {{ attributes(tabsAttrs).merge({"class": 'mt-4'}) }} data-slot="page-hero-tabs">{{ tabs }}</div>
+    {% endif %}
+</header>
+{% endmacro %}

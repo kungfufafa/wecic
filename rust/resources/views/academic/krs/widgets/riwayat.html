@@ -1,0 +1,55 @@
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/card/header.html" import header as card_header %}
+{% from "components/list.html" import list %}
+{% from "components/list-row.html" import list_row %}
+{% from "components/skeleton.html" import skeleton %}
+{% from "components/split.html" import split %}
+{# The "Riwayat & DPA" tab: the KRS history beside a sticky aside with the
+    DPA contact (first on a phone). Loading skeletons stand in until the
+    script fills them. #}
+    <section
+        id="krs-panel-riwayat"
+        role="tabpanel"
+        aria-labelledby="krs-tab-riwayat"
+        class="print:hidden"
+        {% if activeTab|default("semester") != 'riwayat' %} hidden {% endif %}
+    >
+        {% set split_aside %}
+                <div class="min-w-0" id="krs-dpa">
+                    {% call card(attrs={"aria-busy": "true"}) %}
+                        {% call card_body(attrs={"class": "flex flex-col gap-3"}) %}
+                            <span class="sr-only">Memuat kontak DPA…</span>
+                            <div class="flex items-center gap-3">
+                                {{ skeleton(attrs={"class": "size-10 shrink-0 rounded-full!"}) }}
+                                {{ skeleton(attrs={"class": "h-4 w-1/2"}) }}
+                            </div>
+                            {{ skeleton(attrs={"class": "h-11 w-full"}) }}
+                            {{ skeleton(attrs={"class": "h-11 w-full"}) }}
+                        {% endcall %}
+                    {% endcall %}
+                </div>
+            {% endset %}
+        {% call split(aside=split_aside, asideAttrs={"class": "max-lg:order-first", "aria-label": "Dosen pembimbing akademik"}) %}
+            <div class="min-w-0" id="krs-history">
+                {% call card(attrs={"aria-busy": "true"}) %}
+                    {% call card_header() %}
+                        <span class="sr-only">Memuat riwayat KRS…</span>
+                        {{ skeleton(attrs={"class": "h-5 w-32"}) }}
+                    {% endcall %}
+                    {% call list() %}
+                        {% for i in range(3) %}
+                            {% call list_row(flush=true) %}
+                                <div class="flex flex-col gap-1.5">
+                                    {{ skeleton(attrs={"class": "h-4 w-1/2"}) }}
+                                    {{ skeleton(attrs={"class": "h-3 w-1/3"}) }}
+                                </div>
+                            {% endcall %}
+                        {% endfor %}
+                    {% endcall %}
+                {% endcall %}
+            </div>
+
+
+        {% endcall %}
+    </section>
