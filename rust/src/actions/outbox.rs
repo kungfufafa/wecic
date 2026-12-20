@@ -3,10 +3,11 @@ use super::{
     Attachment, AttendanceTarget, Fields, OperationStage, PortalOperationTracker,
     PortalUploadLocks, SipandaiSubmissionService, StorageError, UploadOutcome, UploadTarget,
 };
+use crate::app::SHARED_PRIVATE_DISK;
 use crate::config::portal::PortalConfig;
 use crate::portal::PortalError;
 use jiff::{SignedDuration, Timestamp, ToSpan};
-use laravel::{cache, crypt, storage};
+use laravel::{cache, crypt, hash, storage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,8 +17,13 @@ const ABANDONED: &str =
     "Pengiriman terhenti sebelum portal menjawab, jadi belum pasti file ini sudah diterima.";
 const UNCERTAIN: &str = "Portal tidak memberi jawaban yang pasti.";
 const EXPIRED: &str = "Tenggat sudah lewat sebelum portal kampus bisa diakses.";
-const REFUSED: &str = "Tidak dikirim: antrean ini dibuat dengan password yang berbeda dari password portal yang berlaku sekarang.";
 const FLUSH_ADMISSION_WINDOW: Duration = Duration::from_secs(360);
+const UNRESOLVED_UPLOAD_ATTEMPTS: i64 = 5;
+
+pub(crate) fn unresolved_upload_exhausted(deadline: Option<Timestamp>, attempts: i64) -> bool {
+    deadline.is_none() && attempts.saturating_add(1) >= UNRESOLVED_UPLOAD_ATTEMPTS
+}
+
 type RealtimeKeys = (Vec<String>, Vec<String>);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -264,48 +270,65 @@ impl PortalOutbox {
         owner: &str,
         binding: Option<&str>,
     ) -> Result<usize, StorageError> {
-        self.confirm(
-            owner,
-            |hash| !hash.is_empty() && binding == Some(hash),
-            false,
-        )
-        .await
-    }
-
-    pub async fn confirm_after_login(
-        &self,
-        owner: &str,
-        matches_accepted_credential: impl Fn(&str) -> bool,
-    ) -> Result<usize, StorageError> {
-        self.confirm(owner, matches_accepted_credential, true).await
-    }
-
-    async fn confirm(
-        &self,
-        owner: &str,
-        matches: impl Fn(&str) -> bool,
-        refuse_mismatches: bool,
-    ) -> Result<usize, StorageError> {
         self.mutate(owner, |entries| {
             let now = Timestamp::now();
             let mut changed = 0;
-            for entry in entries.values_mut().filter(|entry| entry.item.status == OutboxStatus::Queued && entry.item.confirmed_at.is_none()) {
-                if entry.credential.as_deref().is_none_or(|hash| !hash.is_empty() && matches(hash)) {
+            for entry in entries.values_mut().filter(|entry| {
+                entry.item.status == OutboxStatus::Queued && entry.item.confirmed_at.is_none()
+            }) {
+                if entry
+                    .credential
+                    .as_deref()
+                    .is_none_or(|hash| !hash.is_empty() && binding == Some(hash))
+                {
                     entry.item.confirmed_at = Some(now);
-                    if !refuse_mismatches {
-                        changed += 1;
-                    }
-                } else if refuse_mismatches {
-                    let message = if entry.credential.as_deref() == Some("") {
-                        "Tidak dikirim otomatis: WeCIC tidak bisa memastikan sesi yang membuat antrean ini."
-                    } else {
-                        REFUSED
-                    };
-                    entry.settle(OutboxStatus::Failed, Some(message), now);
                     changed += 1;
                 }
             }
             changed
+        })
+        .await
+    }
+
+    pub(crate) async fn verify_login_password(
+        &self,
+        owner: &str,
+        password: &str,
+    ) -> Result<bool, StorageError> {
+        let entries = self.read(owner).await?;
+        if !entries.values().any(|entry| entry.item.status.pending()) {
+            return Ok(false);
+        }
+        let mut verdicts = BTreeMap::new();
+        for entry in entries.into_values().filter(|entry| {
+            entry.item.status == OutboxStatus::Queued && entry.item.confirmed_at.is_none()
+        }) {
+            if let Some(binding) = entry.credential
+                && !verdicts.contains_key(&binding)
+            {
+                verdicts.insert(
+                    binding.clone(),
+                    !binding.is_empty() && hash::check(password, &binding).await,
+                );
+            }
+        }
+        self.mutate(owner, |entries| {
+            let now = Timestamp::now();
+            let mut pending = false;
+            for entry in entries.values_mut().filter(|entry| entry.item.status.pending()) {
+                if entry.item.status == OutboxStatus::Queued && entry.item.confirmed_at.is_none() {
+                    match entry.credential.as_deref().map(|binding| verdicts.get(binding)) {
+                        None | Some(Some(true)) => entry.item.confirmed_at = Some(now),
+                        Some(Some(false)) => {
+                            entry.settle(OutboxStatus::Failed, Some("Tidak dikirim: antrean ini dibuat dengan password yang berbeda dari password portal yang berlaku sekarang."), now);
+                            continue;
+                        }
+                        Some(None) => continue,
+                    }
+                }
+                pending = true;
+            }
+            pending
         }).await
     }
 
@@ -764,6 +787,24 @@ fn new_id() -> String {
 
 fn queue_path(owner: &str) -> String {
     format!("portal-outbox/{}.json.enc", owner_key(owner))
+}
+
+pub(crate) async fn erase_local_outbox(owner: &str) -> laravel::Result<()> {
+    let path = queue_path(owner);
+    cache::lock(&format!("{path}:mutation"), 60.seconds())?
+        .block(5.seconds())
+        .get(|| async { storage::disk("local")?.delete(&path).await })
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn attachment_disk() -> laravel::Result<storage::Disk> {
+    let config = laravel::config();
+    if config.filesystems.disks.contains_key(SHARED_PRIVATE_DISK) {
+        storage::disk(SHARED_PRIVATE_DISK)
+    } else {
+        storage::disk("local")
+    }
 }
 
 async fn read_entries(path: &str) -> laravel::Result<BTreeMap<String, Entry>> {

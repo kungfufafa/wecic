@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use laravel::config::Section;
+use laravel::config::queue::ConnectionConfig;
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde_json::{Value, json};
@@ -116,6 +117,52 @@ impl RefreshPortalSessionJob {
             schedule_next,
         }
     }
+
+    pub(crate) async fn schedule(
+        token: &str,
+        manager: &PortalSessionManager,
+    ) -> laravel::Result<()> {
+        let config = laravel::config();
+        if matches!(
+            config.queue.connections.get(&config.queue.default),
+            Some(ConnectionConfig::Sync | ConnectionConfig::Discard)
+        ) {
+            return Ok(());
+        }
+        let seconds = i64::try_from(manager.keep_alive_delay().as_secs()).unwrap_or(60);
+        Self::new(token, true)
+            .dispatch()
+            .delay(SignedDuration::from_secs(seconds))
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laravel::{Application, queue::fake};
+
+    fn app() -> Application {
+        crate::testing::configure()
+            .with_envs([("QUEUE_CONNECTION", "database")])
+            .create()
+    }
+
+    #[laravel::test(app = app)]
+    async fn keep_alive_dispatches_a_delayed_session_job(app: Application) -> laravel::Result<()> {
+        let queue = fake();
+        let client = PortalClient::new(app.config().section::<PortalConfig>().clone())?;
+        let manager = PortalSessionManager::new(client);
+        RefreshPortalSessionJob::schedule("fixture-session", &manager).await?;
+        queue.assert_pushed_where::<RefreshPortalSessionJob>(|pushed| {
+            pushed.queue() == "sessions"
+                && pushed.job().session_token == "fixture-session"
+                && pushed.job().schedule_next
+                && pushed.delay().as_secs() > 0
+        });
+        Ok(())
+    }
 }
 
 #[job(
@@ -124,10 +171,10 @@ impl RefreshPortalSessionJob {
     tries = 3,
     backoff = [60.seconds(), 120.seconds()],
     timeout = 180.seconds(),
-    unique_for = 1800.seconds()
+    debounce_for = 1800.seconds()
 )]
 impl RefreshPortalSessionJob {
-    fn unique_id(&self) -> String {
+    fn debounce_id(&self) -> String {
         self.session_token.clone()
     }
 
@@ -175,12 +222,7 @@ impl RefreshPortalSessionJob {
                 }
 
                 if self.schedule_next {
-                    let delay = manager.keep_alive_delay();
-                    let secs = i64::try_from(delay.as_secs()).unwrap_or(60);
-                    Self::new(self.session_token, true)
-                        .dispatch()
-                        .delay(SignedDuration::from_secs(secs))
-                        .await?;
+                    Self::schedule(&self.session_token, &manager).await?;
                 }
             }
             KeepAliveOutcome::Expired => {

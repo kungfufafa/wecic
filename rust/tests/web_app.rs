@@ -353,6 +353,15 @@ async fn password_form_metadata_is_redacted_and_password_aliases_preserve_spaces
             .get("value")
             .is_none()
     );
+    let versioned_metadata = app
+        .get("/api/v1/auth/password/form")
+        .with_cookies_from(&signed_in)
+        .await;
+    versioned_metadata.assert_ok();
+    assert_eq!(
+        metadata.json()["data"]["fields"],
+        versioned_metadata.json()["data"]["fields"]
+    );
     app.post("/api/auth/password")
         .with_cookies_from(&signed_in)
         .header("x-csrf-token", csrf)

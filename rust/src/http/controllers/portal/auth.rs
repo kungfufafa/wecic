@@ -14,10 +14,9 @@ use crate::config::services::SanctumConfig;
 use crate::http::middleware::{
     PortalSession, PortalSessionStatus, StartPortalSession, error_envelope,
 };
-use crate::http::portal_data::login::{
-    background_status, flush_after_login, update_offline_background,
-};
+use crate::http::portal_data::login::{background_status, update_offline_background};
 use crate::http::rate_limit::mark_failed_login;
+use crate::jobs::{FlushPortalOutboxJob, RefreshPortalSessionJob};
 use crate::portal::{
     PortalError, PortalSession as CampusSession, PortalSessionManager, is_reviewer_username,
 };
@@ -310,22 +309,18 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
     let reconnect = is_offline.then_some("manual");
     session.put("campus_offline_reconnect", reconnect)?;
     session.forget("portal_outbox_credential");
-    if is_offline {
-        if let Some(hash) = previous_hash {
-            session.put("portal_outbox_credential", hash)?;
-        }
-    } else if !reviewer && portal.outbox.enabled {
-        let verified_hash = match previous_hash {
-            Some(hash) if laravel::hash::check(password, &hash).await => Some(hash),
-            _ => None,
-        };
-        flush_after_login(
-            portal,
-            owner.clone(),
-            campus_token,
-            session.id(),
-            verified_hash,
-        );
+    if is_offline && let Some(hash) = previous_hash {
+        session.put("portal_outbox_credential", hash)?;
+    }
+    if let Err(error) = super::account::track(
+        &owner,
+        &campus_token,
+        &session.id(),
+        portal.session_idle_timeout,
+    )
+    .await
+    {
+        laravel::report(error);
     }
     let mut data = json!({
         "user_info": user_info,
@@ -346,6 +341,22 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
         data["token"] = json!(bearer);
         data["token_type"] = json!("Bearer");
         mobile_data(&mut data, &session);
+    }
+    if !is_offline && !reviewer {
+        if let Err(error) = RefreshPortalSessionJob::schedule(&campus_token, &auth.sessions).await {
+            laravel::report(error);
+        }
+        if !portal.demo
+            && let Err(error) = FlushPortalOutboxJob::dispatch_after_login(
+                &campus_token,
+                &owner,
+                password,
+                session.id(),
+            )
+            .await
+        {
+            laravel::report(error);
+        }
     }
     let message = if is_offline {
         "Portal kampus sedang tidak bisa diakses. Kamu masuk dalam mode offline: data diambil dari arsip WeCIC dan aksi ke portal belum tersedia. Keluar lalu masuk lagi saat portal kampus sudah bisa diakses."
@@ -410,7 +421,7 @@ async fn issue(
     ))
 }
 
-async fn revoke(id: i64) -> Result<()> {
+pub(super) async fn revoke(id: i64) -> Result<()> {
     db::table("personal_access_tokens")
         .filter(col("tokenable_type").eq(TOKENABLE))
         .filter(col("tokenable_id").eq(id))
@@ -554,7 +565,10 @@ pub(crate) async fn logout(mut request: Request) -> Result<Response> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::models::PortalOfflineAccount;
+    use crate::actions::{
+        AttendanceTarget, CredentialBinding, OutboxAction, OutboxStatus, PortalOutbox,
+    };
+    use crate::models::{PortalOfflineAccount, PortalOutboxItem};
     use crate::portal::PortalClient;
     use laravel::config::Env;
     use laravel::model::create;
@@ -615,14 +629,32 @@ mod tests {
             .create();
         app.scope(async || {
             let username = "202301001";
+            let owner = offline.owner_for_username(username);
             let account = create!(PortalOfflineAccount {
-                owner_hash: offline.owner_for_username(username),
+                owner_hash: &owner,
                 password_hash: "fixture-hash",
                 credentials: Some(json!({"username": username, "password": "old-password"})),
                 user_info: json!({}),
                 background_sync_enabled_at: Some(laravel::now().timestamp()),
                 last_online_login_at: laravel::now().timestamp(),
             }).await?;
+            let matching = PortalOutboxItem::factory().for_owner(&owner)
+                .queued_with_password("new-password").await?.create().await?;
+            let refused = PortalOutboxItem::factory().for_owner(&owner)
+                .queued_with_password("old-password").await?.create().await?;
+            let _disk = laravel::storage::fake("local")?;
+            let outbox = PortalOutbox::new(laravel::config().section::<PortalConfig>());
+            let local = outbox.queue(
+                &owner,
+                OutboxAction::Attendance {
+                    target: AttendanceTarget { course_id: 1, module_id: 2, meeting_number: None },
+                    fields: Default::default(),
+                },
+                CredentialBinding::Bound(laravel::hash::make("new-password").await?.into_string()),
+                None,
+                None,
+            ).await.unwrap();
+            let queue = laravel::queue::fake();
             app.post("/api/test-opt-out")
                 .json(json!({"username": username, "password": "new-password", "background_sync": false}))
                 .await.assert_ok();
@@ -630,6 +662,16 @@ mod tests {
             assert!(saved.credentials.is_none());
             assert!(saved.background_sync_enabled_at.is_none());
             assert_eq!(saved.password_hash, "fixture-hash");
+            queue.assert_pushed_times::<FlushPortalOutboxJob>(1);
+            let matching = PortalOutboxItem::find(matching.id).await?.unwrap();
+            assert!(matching.confirmed_at.is_some());
+            assert_eq!(matching.status, PortalOutboxItem::STATUS_QUEUED);
+            let refused = PortalOutboxItem::find(refused.id).await?.unwrap();
+            assert_eq!(refused.status, PortalOutboxItem::STATUS_FAILED);
+            let entries = outbox.items(&owner).await.unwrap();
+            let local = entries.iter().find(|entry| entry.id == local.id).unwrap();
+            assert!(local.confirmed_at.is_some());
+            assert_eq!(local.status, OutboxStatus::Queued);
             Ok(())
         }).await
     }

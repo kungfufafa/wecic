@@ -9,11 +9,11 @@ use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::portal::PortalConfig;
 use crate::config::services::SanctumConfig;
 use crate::http::middleware::{
-    MobileSessionCache, PortalSessionMiddleware, ResolvePortalBroadcastUser, StartPortalSession,
-    VerifyCsrfTokenMiddleware,
+    EnsurePortalOnline, MobileSessionCache, PortalSessionMiddleware, ResolvePortalBroadcastUser,
+    StartPortalSession, VerifyCsrfTokenMiddleware,
 };
 use crate::http::portal::auth::{self, Auth};
-use crate::http::portal::notifications;
+use crate::http::portal::{account, notifications, password};
 use crate::http::rate_limit::PortalRateLimiter;
 use crate::portal::{PortalClient, PortalSessionManager};
 
@@ -32,6 +32,7 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                     .post("/auth/token", auth::login)
                     .middleware(
                         StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime)
+                            .with_php_database()
                             .token_mode(),
                     )
                     .middleware(VerifyCsrfTokenMiddleware)
@@ -40,7 +41,8 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
 
                 route
                     .middleware((
-                        StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime),
+                        StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime)
+                            .with_php_database(),
                         VerifyCsrfTokenMiddleware,
                         auth::InjectAuth(Arc::clone(&campus)),
                     ))
@@ -62,8 +64,18 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                             .middleware(PortalRateLimiter::ChannelAuth)
                             .middleware(auth::AuthorizeChannelSession);
                         route
-                            .middleware(PortalSessionMiddleware::new(campus))
+                            .middleware(PortalSessionMiddleware::new(Arc::clone(&campus)))
                             .group(|route| {
+                                route
+                                    .delete("/account", account::destroy)
+                                    .middleware(PortalRateLimiter::Action);
+                                route
+                                    .get("/auth/password/form", password::inspect)
+                                    .middleware(EnsurePortalOnline::new(Arc::clone(&campus)));
+                                route
+                                    .post("/auth/password", password::change)
+                                    .middleware(EnsurePortalOnline::new(Arc::clone(&campus)))
+                                    .middleware(PortalRateLimiter::Action);
                                 route.get("/notifications", notifications::index);
                                 route.get(
                                     "/notifications/unread-count",

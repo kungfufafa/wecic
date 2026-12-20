@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::PortalError;
 use crate::config::portal::{PortalConfig, PortalPhpCacheStore};
 use jiff::Timestamp;
@@ -27,7 +29,26 @@ pub(super) async fn read(config: &PortalConfig, key: &str) -> Result<Option<Valu
             }
             query.value::<String>("value").await
         }
-        PortalPhpCacheStore::Redis { connection } => {
+        PortalPhpCacheStore::Redis { url: Some(url), .. } => {
+            let read = async {
+                let mut connection = redis::client::Client::open(url.as_str())?
+                    .get_multiplexed_async_connection()
+                    .await?;
+                redis::client::cmd("GET")
+                    .arg(key)
+                    .query_async::<Option<String>>(&mut connection)
+                    .await
+            };
+            let value = tokio::time::timeout(Duration::from_secs(3), read)
+                .await
+                .map_err(|_| PortalError::SessionStorage)?
+                .map_err(|_| PortalError::SessionStorage)?;
+            return Ok(value.as_deref().and_then(decode));
+        }
+        PortalPhpCacheStore::Redis {
+            connection,
+            url: None,
+        } => {
             redis::connection(connection)
                 .map_err(|_| PortalError::SessionStorage)?
                 .command::<Option<String>>("GET")

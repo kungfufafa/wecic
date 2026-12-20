@@ -1033,7 +1033,7 @@ async fn dispatch(mut request: Request, action: Action) -> Result<Response> {
             &processors.label,
         ));
     };
-    if let Some(problem) = ai.misconfiguration() {
+    if let Some(problem) = ai.misconfiguration().await {
         return Ok(ai_error(AiError::Misconfigured(problem), ai.label()));
     }
     let ready = notebook

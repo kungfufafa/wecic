@@ -1,8 +1,5 @@
-use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::middleware::VerifyCsrfTokenMiddleware;
-use crate::http::rate_limit::PortalRateLimiter;
 use crate::http::web_portal::RequireCampus;
 
 #[path = "../http/controllers/web/mod.rs"]
@@ -24,19 +21,4 @@ pub(crate) fn routes(route: &mut Router) {
     route
         .get("/notebook/{id}", web::notebook::show)
         .middleware((web::notebook::NumericNotebookId, RequireCampus));
-
-    route
-        .prefix("/api/auth")
-        .without_middleware::<PreventRequestForgery>()
-        .middleware(VerifyCsrfTokenMiddleware)
-        .group(|route| {
-            route
-                .middleware(web::auth::online_session())
-                .group(|route| {
-                    route.get("/password/form", web::password::inspect);
-                    route
-                        .post("/password", web::password::change)
-                        .middleware(PortalRateLimiter::Action);
-                });
-        });
 }

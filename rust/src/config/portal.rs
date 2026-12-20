@@ -50,6 +50,7 @@ pub struct PortalCacheConfig {
 pub struct PortalPhpCacheConfig {
     pub prefix: String,
     pub store: PortalPhpCacheStore,
+    pub session_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +61,7 @@ pub enum PortalPhpCacheStore {
     },
     Redis {
         connection: String,
+        url: Option<String>,
     },
 }
 
@@ -1673,7 +1675,9 @@ fn build_endpoints(urls: &PortalUrls) -> BTreeMap<String, PortalEndpointConfig> 
 
 impl PortalPhpCacheConfig {
     fn from_env(env: &Env) -> Option<Self> {
-        let store: String = env.get("PORTAL_PHP_CACHE_STORE")?;
+        let store: String = env
+            .get("PORTAL_PHP_CACHE_STORE")
+            .unwrap_or_else(|| "database".into());
         let app_name = env
             .get::<String>("PORTAL_PHP_APP_NAME")
             .unwrap_or_else(|| "laravel".into());
@@ -1706,13 +1710,18 @@ impl PortalPhpCacheConfig {
                         connection: env
                             .get("REDIS_CACHE_CONNECTION")
                             .unwrap_or_else(|| "cache".into()),
+                        url: env.get("PORTAL_PHP_REDIS_CACHE_URL"),
                     },
                     format!("{redis_prefix}{cache_prefix}"),
                 )
             }
             _ => return None,
         };
-        Some(Self { prefix, store })
+        Some(Self {
+            prefix,
+            store,
+            session_prefix: env.get("PORTAL_PHP_CAMPUS_SESSION_PREFIX"),
+        })
     }
 }
 

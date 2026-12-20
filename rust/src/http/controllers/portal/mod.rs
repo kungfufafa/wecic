@@ -3,8 +3,10 @@ use serde_json::{Value, json};
 
 use crate::http::middleware::{PortalSession, error_envelope};
 
+pub(crate) mod account;
 pub(crate) mod auth;
 pub(crate) mod notifications;
+pub(crate) mod password;
 
 pub(crate) const NO_SESSION: &str = "Sesi kampus tidak ditemukan. Silakan masuk lagi.";
 pub(crate) const ENDED_SESSION: &str = "Sesi kampus sudah berakhir. Silakan masuk lagi.";

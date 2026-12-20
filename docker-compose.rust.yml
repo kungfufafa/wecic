@@ -1,14 +1,31 @@
 x-rust-service: &rust-service
   image: ${RUST_IMAGE:-wecic-rust:local}
+  user: ${RUST_RUN_USER:-wecic}
   env_file:
     - path: ${RUST_ENV_FILE:-./rust/.env}
       required: false
   environment:
     REDIS_QUEUE: ${RUST_QUEUE_NAME:-rust-default}
+    PORTAL_SHARED_PRIVATE_ROOT: /app/storage/php-private
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:
     - rust-storage:/app/storage/app
+    - type: bind
+      source: ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/portal-archive
+      target: /app/storage/php-private/portal-archive
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/notebook-uploads
+      target: /app/storage/php-private/notebook-uploads
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/portal-outbox
+      target: /app/storage/php-private/portal-outbox
+      bind:
+        create_host_path: false
   restart: unless-stopped
   stop_grace_period: 35s
 

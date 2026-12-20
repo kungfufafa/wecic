@@ -11,16 +11,18 @@ use md5::Md5;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use url::Url;
 
 use crate::config::portal::PortalConfig;
-use crate::extractors::classes::{extract_class_detail, extract_meeting_detail};
 use crate::http::middleware::{EnsurePortalOnline, PortalSession};
 use crate::models::{
     Notebook, NotebookDismissal, NotebookSource, PortalArchiveVersion, PortalArchivedFile,
 };
 use crate::notebook::documents::SourcePage;
 use crate::portal::{PortalClient, PortalConnection, PortalError, PortalSessionManager};
+use crate::snapshots::{
+    ArchivedFileStore, DatasetAccess, DatasetBuilder, DatasetKey, DatasetRepository,
+    PortalDatasetBuilder, Snapshot, SnapshotError, SnapshotSource, blob_path,
+};
 
 use super::{
     auth::owner, finish, ingestion, input, invalid, iso, library, notebooks, owned_notebook,
@@ -508,58 +510,59 @@ async fn connection(manager: &PortalSessionManager, token: &str) -> Result<Porta
         .ok_or_else(|| PortalError::SessionExpired.into())
 }
 
-async fn fetch(
-    connection: &PortalConnection,
-    owner: &str,
+async fn read_dataset(
+    repository: &DatasetRepository<impl DatasetBuilder>,
+    access: &DatasetAccess,
     dataset: &str,
     parameters: &Value,
-) -> Result<Value> {
-    let config = laravel::config().section::<PortalConfig>().clone();
-    let key = if dataset == "class_detail" {
-        "course_materials"
-    } else {
-        "discussion"
-    };
-    let endpoint = config
-        .endpoints
-        .get(key)
-        .ok_or(PortalError::InvalidConfiguration)?;
-    let mut url = Url::parse(&endpoint.url).map_err(|_| PortalError::InvalidConfiguration)?;
-    url.set_query(None);
-    url.query_pairs_mut().extend_pairs(&endpoint.default_query);
-    for (key, value) in params(parameters).as_object().into_iter().flatten() {
-        let key = if key == "meeting_id" { "id" } else { key };
-        if endpoint
-            .required_params
-            .iter()
-            .any(|parameter| parameter == key)
-        {
-            url.query_pairs_mut()
-                .append_pair(key, value.as_str().unwrap_or_default());
-        }
+    force_fresh: bool,
+) -> crate::snapshots::Result<Value> {
+    let key = DatasetKey::new(dataset, parameters.as_object().cloned().unwrap_or_default());
+    if repository
+        .snapshots
+        .get(access.owner(), &key)
+        .await?
+        .is_none()
+        && let Some(legacy) =
+            cache::get::<Value>(&snapshot_key(access.owner(), dataset, parameters)).await?
+        && let Some(data) = legacy.get("data").filter(|data| !data.is_null())
+    {
+        let observed = legacy["synced_at"]
+            .as_str()
+            .and_then(|time| time.parse().ok())
+            .unwrap_or_else(|| laravel::now().timestamp());
+        let mut snapshot = Snapshot::new(data.clone(), observed, SnapshotSource::CampusPortal);
+        snapshot.updated_at = legacy["updated_at"]
+            .as_str()
+            .and_then(|time| time.parse().ok())
+            .unwrap_or(observed);
+        repository
+            .snapshots
+            .put(access.owner(), &key, &snapshot)
+            .await?;
     }
-    let response = connection.get(url).await?;
-    let url = response.url().to_string();
-    let html = response
-        .text()
-        .await
-        .map_err(|_| PortalError::InvalidResponse)?;
-    let detail = if dataset == "class_detail" {
-        extract_class_detail(&html, &url)
+    let read = repository.read(access, &key, force_fresh).await?;
+    Ok(read.data.unwrap_or_default())
+}
+
+fn wants_fresh(request: &Request, body: &Value) -> bool {
+    let query = request.uri().query().unwrap_or_default();
+    let fresh = url::form_urlencoded::parse(query.as_bytes())
+        .find_map(|(key, value)| (key == "fresh").then_some(value));
+    if let Some(value) = body.get("fresh") {
+        value.as_bool() == Some(true)
+            || value.as_i64() == Some(1)
+            || value.as_str().is_some_and(fresh_value)
     } else {
-        extract_meeting_detail(&html, &url)
-    };
-    let now = iso(laravel::now().timestamp());
-    cache::put(
-        &snapshot_key(owner, dataset, parameters),
-        json!({
-            "data":detail,"synced_at":now,"status":"synced",
-            "source":"campus_portal","updated_at":now,"error":null,
-        }),
-        std::time::Duration::from_secs(config.sync.snapshot_retention),
+        fresh.as_deref().is_some_and(fresh_value)
+    }
+}
+
+fn fresh_value(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
     )
-    .await?;
-    Ok(detail)
 }
 
 fn meeting_number(detail: &Value) -> Option<i64> {
@@ -770,6 +773,7 @@ async fn archive_files(
         return Ok(());
     }
     let disk = laravel::storage::disk(&config.archive.files.disk)?;
+    let publishing_disk = ArchivedFileStore::new(config.archive.files.clone()).publishing_disk()?;
     let mut seen = HashSet::new();
     for file in files {
         if !seen.insert(file.url.clone()) {
@@ -781,7 +785,7 @@ async fn archive_files(
         );
         let result = async {
             if let Some(found) = known.clone().first().await?
-                && disk.exists(&blob(&found.sha256)).await? { return Ok(()); }
+                && disk.exists(&blob_path(&found.sha256)?).await? { return Ok(()); }
             let mut response = connection.get_campus_file(&file.url).await?;
             let limit = config.archive.files.max_file_size;
             if response.content_length().is_some_and(|size| size > limit) { return Err(laravel::abort(413)); }
@@ -801,9 +805,9 @@ async fn archive_files(
             let hash = hex::encode(Sha256::digest(&bytes));
             let size = bytes.len() as i64;
             let now = laravel::now().timestamp();
-            cache::lock(&format!("portal-archive-blob:{hash}"),30.seconds())?.block(5.seconds()).get(|| async {
-                let path = blob(&hash);
-                if !disk.exists(&path).await? { disk.put(&path,bytes).await?; }
+            cache::lock(&format!("portal_archive_blob_{hash}"),60.seconds())?.block(5.seconds()).get(|| async {
+                let path = blob_path(&hash)?;
+                if !publishing_disk.exists(&path).await? { publishing_disk.put(&path,bytes).await?; }
                 db::table("portal_archived_files").upsert(values! {
                     "owner_hash":notebook.owner_hash.as_str(),"source_url":file.url.as_str(),
                     "course_key":notebook.course_key.clone(),"course_name":notebook.course_name.clone(),"meeting_id":file.meeting_id,
@@ -820,13 +824,6 @@ async fn archive_files(
         }
     }
     Ok(())
-}
-
-fn blob(hash: &str) -> String {
-    format!(
-        "portal-archive/{}/{hash}",
-        hash.chars().take(2).collect::<String>()
-    )
 }
 
 #[derive(Queueable)]
@@ -870,15 +867,16 @@ pub(crate) async fn add_meeting(mut request: Request) -> Response {
         let token = super::auth::token(&request)?;
         let (config,client,manager) = portal()?;
         let parameters = json!({"meeting_id":id,"courses_id":key});
-        let detail = if let Some(detail) = snapshot(&owner,"meeting_detail",&parameters).await? {
-            detail
-        } else if let Some(detail) = archive(&owner,"meeting_detail",&parameters).await? {
-            detail
-        } else {
-            if manager.get_session(&token).await?.is_some_and(|session| session.is_offline) {
-                return Ok(EnsurePortalOnline::<super::auth::CampusStatus>::offline_response());
-            }
-            fetch(&connection(&manager,&token).await?,&owner,"meeting_detail",&parameters).await?
+        let offline = manager.get_session(&token).await?.is_some_and(|session| session.is_offline);
+        let access = DatasetAccess { token: token.clone(), owner: owner.clone(), offline };
+        let repository = DatasetRepository::new(
+            config.clone(), PortalDatasetBuilder::new(config.clone(), client.clone(), manager)
+        );
+        let detail = match read_dataset(&repository, &access, "meeting_detail", &parameters, wants_fresh(&request, &body)).await {
+            Ok(detail) => detail,
+            Err(SnapshotError::Offline) => return Ok(EnsurePortalOnline::<super::auth::CampusStatus>::offline_response()),
+            Err(SnapshotError::Portal(PortalError::SessionExpired)) => return Ok(status(401,"Sesi kampus sudah berakhir. Silakan masuk lagi.",None)),
+            Err(error) => return Err(error.into()),
         };
         if detail["found"] == false {
             return Ok(status(404,"Pertemuan tidak ditemukan. Periksa kembali link yang kamu buka.",None));
@@ -956,25 +954,28 @@ impl SyncMeetings {
         let Ok(connection) = connection(&manager, &token).await else {
             return Ok(());
         };
-        let detail = match fetch(
-            &connection,
-            &notebook.owner_hash,
-            "class_detail",
-            parameters,
-        )
-        .await
-        {
-            Ok(detail) => detail,
-            Err(error) => {
-                report(error);
-                self.announce(
-                    &token,
-                    "Pertemuan kelas belum bisa dimasukkan ke notebook. Coba lagi nanti.",
-                )
-                .await;
-                return Ok(());
-            }
+        let repository = DatasetRepository::new(
+            config.clone(),
+            PortalDatasetBuilder::new(config.clone(), client.clone(), manager),
+        );
+        let access = DatasetAccess {
+            token: token.clone(),
+            owner: notebook.owner_hash.clone(),
+            offline: false,
         };
+        let detail =
+            match read_dataset(&repository, &access, "class_detail", parameters, true).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    report(error);
+                    self.announce(
+                        &token,
+                        "Pertemuan kelas belum bisa dimasukkan ke notebook. Coba lagi nanti.",
+                    )
+                    .await;
+                    return Ok(());
+                }
+            };
         if let Some(key) = &notebook.course_key {
             notebook = course_notebook(&notebook.owner_hash,key,&json!({
                 "course_name":detail["course_info"]["name"],"course_code":detail["course_info"]["code"],
@@ -1017,14 +1018,7 @@ impl SyncMeetings {
                 break;
             }
             let parameters = json!({"meeting_id":id,"courses_id":key});
-            match fetch(
-                &connection,
-                &notebook.owner_hash,
-                "meeting_detail",
-                &parameters,
-            )
-            .await
-            {
+            match read_dataset(&repository, &access, "meeting_detail", &parameters, true).await {
                 Ok(meeting) if meeting["found"] != false => {
                     if let Err(error) = save_meeting(&notebook, existing, &id, &meeting).await {
                         report(error);
@@ -1034,6 +1028,7 @@ impl SyncMeetings {
                     added += 1;
                 }
                 Ok(_) => (),
+                Err(SnapshotError::Portal(PortalError::SessionExpired)) => return Ok(()),
                 Err(error) => report(error),
             }
             if config.sync.bulk_request_delay > 0 {
@@ -1101,6 +1096,51 @@ pub(crate) async fn sync_meetings(request: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn meeting_read_respects_force_fresh(_app: laravel::Application) -> Result<()> {
+        struct Meeting;
+        impl DatasetBuilder for Meeting {
+            async fn build(
+                &self,
+                _: &str,
+                _: &str,
+                key: &DatasetKey,
+                _: Option<&Value>,
+                force_fresh: bool,
+            ) -> crate::snapshots::Result<Value> {
+                assert_eq!(key.dataset, "meeting_detail");
+                assert!(force_fresh);
+                Ok(json!({"found":true,"title":"Updated meeting"}))
+            }
+        }
+        let mut config = PortalConfig::from_env(&laravel::config::Env::default());
+        config.sync.force_cooldown = 0;
+        config.archive.enabled = false;
+        let repository = DatasetRepository::new(config, Meeting);
+        let owner = "student_notebook_fresh";
+        let access = DatasetAccess {
+            token: "notebook-session".into(),
+            owner: owner.into(),
+            offline: false,
+        };
+        let parameters = json!({"meeting_id":"80","courses_id":"77"});
+        cache::put(
+            &snapshot_key(owner, "meeting_detail", &parameters),
+            json!({"data":{"title":"Old meeting"},"synced_at":"2020-01-01T00:00:00Z"}),
+            60.seconds(),
+        )
+        .await?;
+        assert_eq!(
+            read_dataset(&repository, &access, "meeting_detail", &parameters, false).await?["title"],
+            "Old meeting"
+        );
+        assert_eq!(
+            read_dataset(&repository, &access, "meeting_detail", &parameters, true).await?["title"],
+            "Updated meeting"
+        );
+        Ok(())
+    }
 
     #[test]
     fn snapshot_keys_match_php() {

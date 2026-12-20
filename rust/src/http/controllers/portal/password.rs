@@ -1,20 +1,24 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use laravel::Result;
 use laravel::http::{Json, Request, Response};
-use laravel::session::Session;
-use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{Value, json};
+use url::Url;
 
-use super::{auth, forget_campus, portal_client, token};
+use super::{ENDED_SESSION, NO_SESSION, auth, failure, success, token};
 use crate::config::portal::PortalConfig;
 use crate::demo::Mode;
 use crate::extractors::ensure_not_login;
-use crate::http::middleware::error_envelope;
+use crate::http::middleware::PortalSession;
 use crate::http::requests::{FormRequest, PortalPasswordChangeRequest, RequestContext};
 use crate::portal::{PortalClient, PortalConnection, PortalError, PortalSessionManager};
 use crate::snapshots::{OfflineAccess, SnapshotError};
+
+static ALERTS: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(".alert, .error, .success, .message, .notification, .notif").unwrap()
+});
 
 const CURRENT: &[&str] = &[
     "data[passwordold]",
@@ -32,34 +36,38 @@ const CONFIRM: &[&str] = &[
     "new_password_confirmation",
 ];
 
-pub(crate) async fn inspect(session: Session) -> Response {
-    let Some(token) = token(&session) else {
-        return auth::failure(401, auth::MISSING, false);
+pub(crate) async fn inspect(request: Request) -> Result<Response> {
+    let Some((session, token)) = token(&request) else {
+        return Ok(failure(NO_SESSION, 401, false));
     };
     match load(&token).await {
         Ok(page) => {
             let fields = page.fields.iter().map(|(name, field)| (name, json!({
                 "type": field.kind, "has_value": !field.value.is_empty(), "required": field.required
             }))).collect::<BTreeMap<_, _>>();
-            auth::success(
+            Ok(success(
                 "Password form metadata retrieved successfully",
-                true,
                 Some(json!({
                     "action_url": page.action.as_str(),
-                    "method": "POST",
+                    "method": page.method,
                     "password_fields": page.password_fields,
                     "fields": fields,
-                    "extracted_at": laravel::now().timestamp().to_string(),
+                    "extracted_at": auth::date(laravel::now().timestamp()),
                 })),
-            )
+                true,
+            ))
         }
-        Err(error) => failure(&session, error, "Gagal memuat form ubah password."),
+        Err(error) => Ok(password_failure(
+            &session,
+            error,
+            "Gagal memuat form ubah password.",
+        )),
     }
 }
 
-pub(crate) async fn change(session: Session, mut request: Request) -> laravel::Result<Response> {
-    let Some(token) = token(&session) else {
-        return Ok(auth::failure(401, auth::MISSING, false));
+pub(crate) async fn change(mut request: Request) -> Result<Response> {
+    let Some((session, token)) = token(&request) else {
+        return Ok(failure(NO_SESSION, 401, false));
     };
     request.load_input().await?;
     let form = match PortalPasswordChangeRequest::validate_json(
@@ -72,51 +80,67 @@ pub(crate) async fn change(session: Session, mut request: Request) -> laravel::R
         Ok(form) => form,
         Err(error) => return Ok(Response::new(Json(error.api_body())).with_status(error.status())),
     };
-    match submit(&token, form).await {
-        Ok((success, simulated)) => {
+    let auth = auth::Auth::of(&request)?;
+    let result = async {
+        let page = load(&token).await?;
+        submit_page(&token, page, form, &auth).await
+    }
+    .await;
+    match result {
+        Ok((success, message, data, simulated)) => {
             let message = if simulated && success {
-                "Password berhasil diubah (mode demo: password akun ini tetap sama)"
-            } else if success {
-                "Password berhasil diubah."
+                "Password berhasil diubah (mode demo: password akun ini tetap sama)".into()
             } else {
-                "Perubahan password tidak dikonfirmasi oleh portal kampus."
+                message
             };
-            let mut body = error_envelope(message, true);
-            body["success"] = json!(success);
-            body["data"] = Value::Null;
-            body["status"] = json!(if success { "success" } else { "error" });
+            let mut body = json!({
+                "success": success,
+                "status": if success { "success" } else { "error" },
+                "message": message,
+                "data": data,
+                "meta": {"timestamp": auth::date(laravel::now().timestamp()), "campus_session_valid": true},
+            });
             if simulated {
                 body["meta"]["simulated"] = json!(true);
             }
             Ok(Response::new(Json(body)).with_status(if success { 200 } else { 422 }))
         }
-        Err(SnapshotError::Portal(error)) => {
-            Ok(failure(&session, error, "Gagal mengubah password."))
-        }
+        Err(SnapshotError::Portal(error)) => Ok(password_failure(
+            &session,
+            error,
+            "Gagal mengubah password.",
+        )),
         Err(error) => {
             laravel::report(laravel::Error::new(503, error));
-            Ok(auth::failure(
-                503,
+            Ok(failure(
                 "Password kampus sudah diubah, tetapi akses offline belum dapat diperbarui.",
+                503,
                 true,
             ))
         }
     }
 }
 
-fn failure(session: &Session, error: PortalError, message: &str) -> Response {
+fn password_failure(session: &PortalSession, error: PortalError, message: &str) -> Response {
     if error == PortalError::SessionExpired {
-        forget_campus(session);
-        return auth::failure(401, auth::ENDED, false);
+        for key in [
+            "campus_session_token",
+            "campus_user_info",
+            "campus_offline",
+            "campus_offline_reconnect",
+        ] {
+            session.forget(key);
+        }
+        return failure(ENDED_SESSION, 401, false);
     }
-    auth::failure(500, message, true)
+    failure(message, 500, false)
 }
 
 struct PasswordPage {
-    manager: PortalSessionManager,
     connection: PortalConnection,
     referer: Url,
     action: Url,
+    method: String,
     fields: BTreeMap<String, FormField>,
     password_fields: [String; 3],
     simulated: bool,
@@ -182,7 +206,7 @@ fn form_fields(form: ElementRef<'_>) -> BTreeMap<String, FormField> {
 }
 
 async fn load(token: &str) -> Result<PasswordPage, PortalError> {
-    let client = portal_client()?;
+    let client = PortalClient::new(laravel::config().section::<PortalConfig>().clone())?;
     load_with_client(token, client).await
 }
 
@@ -219,14 +243,14 @@ async fn load_with_client(token: &str, client: PortalClient) -> Result<PasswordP
         else {
             continue;
         };
-        if !form
-            .value()
+        let method = if form
             .attr("method")
-            .unwrap_or("POST")
-            .eq_ignore_ascii_case("POST")
+            .is_some_and(|method| method.eq_ignore_ascii_case("GET"))
         {
-            return Err(PortalError::InvalidResponse);
-        }
+            "GET"
+        } else {
+            "POST"
+        };
         let action = match form
             .value()
             .attr("action")
@@ -242,10 +266,10 @@ async fn load_with_client(token: &str, client: PortalClient) -> Result<PasswordP
                 manager.clone(),
                 config.app.key.as_deref(),
             ),
-            manager,
             connection,
             referer,
             action,
+            method: method.into(),
             fields,
             password_fields: [current, new, confirm],
             simulated,
@@ -254,19 +278,12 @@ async fn load_with_client(token: &str, client: PortalClient) -> Result<PasswordP
     Err(PortalError::InvalidResponse)
 }
 
-async fn submit(
-    token: &str,
-    form: PortalPasswordChangeRequest,
-) -> Result<(bool, bool), SnapshotError> {
-    let page = load(token).await?;
-    submit_page(token, page, form).await
-}
-
 async fn submit_page(
     token: &str,
     page: PasswordPage,
     form: PortalPasswordChangeRequest,
-) -> Result<(bool, bool), SnapshotError> {
+    auth: &auth::Auth,
+) -> Result<(bool, String, Value, bool), SnapshotError> {
     let mut fields = page
         .fields
         .into_iter()
@@ -278,17 +295,20 @@ async fn submit_page(
         new_password.clone(),
         form.new_password_confirmation,
     ]));
-    let html = page
-        .connection
-        .post_form(page.action, &page.referer, &fields)
-        .await?
-        .text()
-        .await
-        .map_err(|_| PortalError::Connection)?;
+    let response = if page.method == "GET" {
+        let mut url = page.action.clone();
+        url.query_pairs_mut().extend_pairs(&fields);
+        page.connection.get(url).await?
+    } else {
+        page.connection
+            .post_form(page.action.clone(), &page.referer, &fields)
+            .await?
+    };
+    let html = response.text().await.map_err(|_| PortalError::Connection)?;
     ensure_not_login(&html).map_err(|_| PortalError::SessionExpired)?;
-    let success = change_confirmed(&html);
+    let (success, message, data) = classify(&html, &page.action, fields.keys().collect());
     if success && !page.simulated {
-        let _ = page.manager.forget_stored_credentials(token).await;
+        super::account::forget_passwords(auth, token).await;
         if page.offline.enabled() || page.offline.background_configured() {
             page.offline
                 .remember_online(token, &new_password, None)
@@ -296,18 +316,28 @@ async fn submit_page(
                 .map_err(|error| laravel::Error::new(503, error))?;
         }
     }
-    Ok((success, page.simulated))
+    Ok((success, message, data, page.simulated))
 }
 
-fn change_confirmed(html: &str) -> bool {
-    let document = Html::parse_document(html);
-    let text = document
-        .root_element()
-        .text()
+fn clean<'a>(text: impl Iterator<Item = &'a str>) -> String {
+    text.flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase();
-    ![
+}
+
+fn classify(html: &str, action: &Url, sent_fields: Vec<&String>) -> (bool, String, Value) {
+    let document = Html::parse_document(html);
+    let mut alerts = Vec::new();
+    for alert in document
+        .select(&ALERTS)
+        .map(|element| clean(element.text()))
+    {
+        if !alert.is_empty() && !alerts.contains(&alert) {
+            alerts.push(alert)
+        }
+    }
+    let text = clean(document.root_element().text()).to_ascii_lowercase();
+    let failed = [
         "password lama salah",
         "password lama tidak",
         "konfirmasi",
@@ -318,10 +348,34 @@ fn change_confirmed(html: &str) -> bool {
         "failed",
     ]
     .iter()
-    .any(|indicator| text.contains(indicator))
-        && ["berhasil", "sukses", "success", "disimpan", "tersimpan"]
-            .iter()
-            .any(|indicator| text.contains(indicator))
+    .any(|needle| text.contains(needle));
+    let ok = !failed
+        && [
+            "password berhasil",
+            "berhasil",
+            "sukses",
+            "success",
+            "disimpan",
+            "tersimpan",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle));
+    let message = match (failed, ok) {
+        (true, _) => alerts
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Password change failed.".into()),
+        (_, true) => alerts
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Password changed successfully.".into()),
+        _ => "Password change status could not be determined. Please verify manually.".into(),
+    };
+    (
+        ok,
+        message,
+        json!({"action_url":action.as_str(),"sent_fields":sent_fields,"alerts":alerts}),
+    )
 }
 
 #[cfg(test)]
@@ -401,6 +455,7 @@ mod tests {
             .create_session("202301001", "old-fixture-password", true)
             .await
             .unwrap();
+        let auth = auth::Auth::new(manager);
         let page = load_with_client(&token, client).await.unwrap();
         let offline = page.offline.clone();
         offline
@@ -415,9 +470,11 @@ mod tests {
                     current_password: "old-fixture-password".into(),
                     new_password: "new-fixture-password".into(),
                     new_password_confirmation: "new-fixture-password".into()
-                }
+                },
+                &auth,
             )
             .await
+            .map(|(success, _, _, simulated)| (success, simulated))
             .unwrap(),
             (true, false),
         );
@@ -435,6 +492,37 @@ mod tests {
                 .unwrap(),
             OfflineLogin::Authenticated { .. }
         ));
+    }
+
+    #[laravel::test]
+    async fn password_form_between_rows_keeps_hidden_and_password_inputs() {
+        let document = Html::parse_document(
+            r#"
+            <form action="?act=cari"><input name="q"></form>
+            <table>
+                <tr><td>Ganti Password</td></tr>
+                <form method="post" action="?act=passwordact">
+                <input type="hidden" name="data[nim]" value="20990000001">
+                <tr><td><input type="password" name="data[passwordold]" required></td></tr>
+                <tr><td><input type="password" name="data[password]"></td></tr>
+                <tr><td><input type="password" name="data[konfirm]"></td></tr>
+                <tr><td><input type="submit" name="cmd" value="Simpan"></td></tr>
+                </form>
+                <tr><td><form><input name="unrelated"></form></td></tr>
+            </table>
+        "#,
+        );
+        let fields = form_fields(
+            document
+                .select(&Selector::parse("form").unwrap())
+                .nth(1)
+                .unwrap(),
+        );
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields["data[nim]"].value, "20990000001");
+        assert!(fields[CURRENT[0]].required);
+        assert_eq!(fields[NEW[0]].kind, "password");
+        assert_eq!(fields[CONFIRM[0]].kind, "password");
     }
 
     #[test]

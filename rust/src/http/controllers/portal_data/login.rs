@@ -1,10 +1,7 @@
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::{
-    actions::SipandaiSubmissionService, config::portal::PortalConfig, portal::PortalClient,
-    snapshots::OfflineAccess,
-};
+use crate::{config::portal::PortalConfig, snapshots::OfflineAccess};
 
 pub(crate) async fn update_offline_background(
     offline: &OfflineAccess,
@@ -49,35 +46,4 @@ pub(crate) async fn background_status(
         .await
         .map(|account| super::sync::status(config, account.as_ref()))
         .unwrap_or(Value::Null)
-}
-
-pub(crate) fn flush_after_login(
-    config: &PortalConfig,
-    owner: String,
-    token: String,
-    session_id: String,
-    verified_hash: Option<String>,
-) {
-    if !config.outbox.enabled || config.demo {
-        return;
-    }
-    let Ok(client) = PortalClient::new(config.clone()) else {
-        return;
-    };
-    let service = SipandaiSubmissionService::new(client, config);
-    let outbox = super::queue::outbox();
-    laravel::task::spawn(async move {
-        let _ = super::queue::run_submission(move || async move {
-            if outbox
-                .confirm_after_login(&owner, |binding| verified_hash.as_deref() == Some(binding))
-                .await
-                .is_ok()
-            {
-                let _ = outbox
-                    .flush(&service, &owner, &token, Some(&session_id))
-                    .await;
-            }
-        })
-        .await;
-    });
 }

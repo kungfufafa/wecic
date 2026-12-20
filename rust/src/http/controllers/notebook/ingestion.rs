@@ -392,10 +392,11 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
         );
         return mark(source.id, automatic, &message).await;
     }
-    if by_model && automatic && !reader.model_is_usable() {
+    let usable = by_model && reader.model_is_usable().await;
+    if by_model && automatic && !usable {
         return mark(source.id, true, WAIT_AI).await;
     }
-    let debit = if by_model && reader.model_is_usable() {
+    let debit = if usable {
         match library::spend_read(&notebook.owner_hash, automatic).await? {
             Some(key) => Some(key),
             None => return mark(
@@ -423,7 +424,7 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
         Ok(read) => {
             let chat = providers.chat();
             let summarize = consent
-                && chat.is_usable()
+                && chat.is_usable().await
                 && (by_model
                     || library::spend_read(&notebook.owner_hash, automatic)
                         .await?

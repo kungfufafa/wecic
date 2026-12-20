@@ -7,11 +7,11 @@ use laravel::crypt::Encrypted;
 use laravel::db::values;
 use laravel::queue::{Queueable, job};
 use laravel::time::{Dates, SignedDuration, ToSpan};
-use laravel::{db, hash, storage};
+use laravel::{db, hash};
 use serde_json::{Value, json};
 
 use crate::actions::{
-    AssignmentTarget, Attachment, AttendanceTarget, Fields, PortalUploadLocks,
+    AssignmentTarget, Attachment, AttendanceTarget, Fields, PortalOutbox, PortalUploadLocks,
     SipandaiSubmissionService, UploadOutcome, UploadTarget,
 };
 use crate::config::portal::PortalConfig;
@@ -168,6 +168,8 @@ pub struct FlushPortalOutboxJob {
     pub follow_ups: bool,
     pub attempt: u32,
     pub run_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 impl FlushPortalOutboxJob {
@@ -180,6 +182,69 @@ impl FlushPortalOutboxJob {
         Self::with_attempt(session_token, follow_ups, 1)
     }
 
+    pub(crate) async fn dispatch_after_login(
+        token: &str,
+        owner: &str,
+        password: &str,
+        session_id: String,
+    ) -> laravel::Result<()> {
+        let config = laravel::config();
+        let config = config.section::<PortalConfig>();
+        if !config.outbox.enabled {
+            return Ok(());
+        }
+        let mut refused = Vec::new();
+        for item in queued_for_flush(owner).await? {
+            if item.confirmed_at.is_some() {
+                continue;
+            }
+            if let Some(hash) = &item.credential_hash
+                && !hash::check(password, hash).await
+            {
+                let reason = "Antrean dibuat dengan kata sandi yang berbeda dari kata sandi portal saat ini.";
+                if settle(
+                    &item,
+                    PortalOutboxItem::STATUS_QUEUED,
+                    PortalOutboxItem::STATUS_FAILED,
+                    Some(reason),
+                )
+                .await?
+                {
+                    refused.push(item_notification(
+                        &item,
+                        PortalOutboxItem::STATUS_FAILED,
+                        Some(reason),
+                    ));
+                }
+                continue;
+            }
+            db::table("portal_outbox_items")
+                .filter(PortalOutboxItem::id.eq(item.id))
+                .filter(PortalOutboxItem::queued())
+                .filter(PortalOutboxItem::confirmed_at.is_null())
+                .update(values! {"confirmed_at": laravel::now().timestamp()})
+                .await?;
+        }
+        if !refused.is_empty() {
+            store_and_dispatch_notifications(owner, &refused).await?;
+        }
+        let local_pending = PortalOutbox::new(config)
+            .verify_login_password(owner, password)
+            .await?;
+        if local_pending
+            || PortalOutboxItem::query()
+                .filter(PortalOutboxItem::for_owner(owner))
+                .filter(PortalOutboxItem::pending())
+                .exists()
+                .await?
+        {
+            let mut job = Self::new(token, true);
+            job.session_id = Some(session_id);
+            job.dispatch().await?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn with_attempt(session_token: impl Into<String>, follow_ups: bool, attempt: u32) -> Self {
         Self {
@@ -187,6 +252,7 @@ impl FlushPortalOutboxJob {
             follow_ups,
             attempt: attempt.max(1),
             run_id: hex::encode(rand::random::<[u8; 16]>()),
+            session_id: None,
         }
     }
 
@@ -350,7 +416,21 @@ impl FlushPortalOutboxJob {
             }
             let (status, reason, interrupted) =
                 match submit_item(&item, &self.session_token, portal, config).await? {
-                    Submission::Deferred => (PortalOutboxItem::STATUS_QUEUED, None, false),
+                    Submission::UnresolvedTarget
+                        if crate::actions::unresolved_upload_exhausted(
+                            item.deadline_at,
+                            item.attempts,
+                        ) =>
+                    {
+                        (
+                            PortalOutboxItem::STATUS_FAILED,
+                            Some(ASSIGNMENT_TARGET_UNAVAILABLE),
+                            false,
+                        )
+                    }
+                    Submission::UnresolvedTarget | Submission::Deferred => {
+                        (PortalOutboxItem::STATUS_QUEUED, None, false)
+                    }
                     Submission::Expired => (
                         PortalOutboxItem::STATUS_EXPIRED,
                         Some("Tenggat waktu sudah lewat sebelum terkirim."),
@@ -431,14 +511,15 @@ impl FlushPortalOutboxJob {
         }
 
         if self.follow_ups && deferred_count > 0 && self.attempt < Self::MAX_ATTEMPTS {
-            Self::with_attempt(
+            let mut next = Self::with_attempt(
                 self.session_token.clone(),
                 true,
                 self.attempt.saturating_add(1),
-            )
-            .dispatch()
-            .delay(SignedDuration::from_secs(Self::RETRY_DELAY_SECONDS))
-            .await?;
+            );
+            next.session_id.clone_from(&self.session_id);
+            next.dispatch()
+                .delay(SignedDuration::from_secs(Self::RETRY_DELAY_SECONDS))
+                .await?;
         }
 
         Ok(())
@@ -446,6 +527,7 @@ impl FlushPortalOutboxJob {
 }
 
 enum Submission {
+    UnresolvedTarget,
     Portal(Result<UploadOutcome, PortalError>),
     Invalid(&'static str),
     Expired,
@@ -558,7 +640,9 @@ async fn submit_item(
                         Ok(AssignmentTargetLookup::WrongCourse) => {
                             return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE));
                         }
-                        Ok(AssignmentTargetLookup::Unresolved) => return Ok(Submission::Deferred),
+                        Ok(AssignmentTargetLookup::Unresolved) => {
+                            return Ok(Submission::UnresolvedTarget);
+                        }
                         Err(error) => return Ok(target_lookup_error(error)),
                     }
                 } else {
@@ -579,7 +663,7 @@ async fn submit_item(
     let Some(path) = item.file_path.as_deref().filter(|path| outbox_file(path)) else {
         return Ok(Submission::Invalid("File antrean tidak tersedia."));
     };
-    let disk = storage::disk("local")?;
+    let disk = crate::actions::attachment_disk()?;
     if !disk.exists(path).await? {
         return Ok(Submission::Invalid("File antrean tidak tersedia."));
     }
@@ -675,7 +759,7 @@ async fn settle(
         .await?
         > 0;
     if updated && let Some(path) = item.file_path.as_deref().filter(|path| outbox_file(path)) {
-        let _ = storage::disk("local")?.delete(path).await;
+        let _ = crate::actions::attachment_disk()?.delete(path).await;
     }
     Ok(updated)
 }
@@ -716,7 +800,11 @@ fn item_notification(
 )]
 impl FlushPortalOutboxJob {
     fn unique_id(&self) -> String {
-        self.session_token.clone()
+        if self.attempt == 1 {
+            self.session_token.clone()
+        } else {
+            format!("{}:{}", self.session_token, self.attempt)
+        }
     }
 
     async fn handle(self, config: Section<PortalConfig>) -> laravel::Result<()> {
@@ -742,14 +830,35 @@ impl FlushPortalOutboxJob {
         let owner_hash = offline.owner_for_username(&session.username);
         let portal = OutboxPortal::new(&config, client, manager);
         self.run_for_owner(&owner_hash, &config, &portal, None)
-            .await
+            .await?;
+        if let Some(session_id) = self.session_id {
+            let outbox = PortalOutbox::new(&config);
+            let runtime = tokio::runtime::Handle::current();
+            laravel::task::spawn_blocking(move || {
+                runtime.block_on(async move {
+                    outbox
+                        .flush(
+                            &portal.submission,
+                            &owner_hash,
+                            &self.session_token,
+                            Some(&session_id),
+                        )
+                        .await
+                        .map_err(|error| laravel::Error::new(500, error))
+                })
+            })
+            .await??;
+        }
+        Ok(())
     }
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         let _ = error;
         if self.follow_ups && self.attempt < Self::MAX_ATTEMPTS {
-            Self::with_attempt(self.session_token, true, self.attempt.saturating_add(1))
-                .dispatch()
+            let mut next =
+                Self::with_attempt(self.session_token, true, self.attempt.saturating_add(1));
+            next.session_id = self.session_id;
+            next.dispatch()
                 .delay(SignedDuration::from_secs(Self::RETRY_DELAY_SECONDS))
                 .await?;
         }
@@ -760,6 +869,7 @@ impl FlushPortalOutboxJob {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use laravel::storage;
     use laravel::{Application, config::Env, model::create};
     use wiremock::matchers::{
         body_string_contains, method, path, query_param, query_param_is_missing,
@@ -1034,6 +1144,13 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
+                .and(query_param("act", "discuss"))
+                .and(query_param("id", "23"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(" "))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
                     .and(query_param("act", "discuss"))
                     .and(query_param("id", "22"))
                     .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -1062,6 +1179,12 @@ mod tests {
                     22,
                     0,
                     "portal-outbox/wrong-course.pdf",
+                    PortalOutboxItem::STATUS_FAILED,
+                ),
+                (
+                    23,
+                    4,
+                    "portal-outbox/exhausted-target.pdf",
                     PortalOutboxItem::STATUS_FAILED,
                 ),
             ] {

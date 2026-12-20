@@ -17,6 +17,71 @@ use crate::{
 
 use super::*;
 
+#[laravel::test(app = app)]
+async fn shared_archive_disk_writes_the_php_blob_layout(_app: Application) -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let shared = crate::testing::configure()
+        .with_envs([("PORTAL_SHARED_PRIVATE_ROOT", root.path().to_str().unwrap())])
+        .create();
+    shared
+        .scope(async || {
+            let portal = laravel::config();
+            let name = &portal.section::<PortalConfig>().archive.files.disk;
+            let digest = "a7".repeat(32);
+            let path = blob_path(&digest).unwrap();
+            laravel::storage::disk(name)?
+                .put(&path, b"%PDF-shared".as_slice())
+                .await?;
+            assert_eq!(
+                std::fs::read(root.path().join("portal-archive").join("a7").join(digest))?,
+                b"%PDF-shared"
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[laravel::test(app = app)]
+async fn shared_archive_reads_and_erases_blobs_from_the_legacy_volume(
+    _app: Application,
+) -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let shared = crate::testing::configure()
+        .with_envs([
+            ("PORTAL_SHARED_PRIVATE_ROOT", root.path().to_str().unwrap()),
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+        ])
+        .refresh_database()
+        .create();
+    shared
+        .scope(async || {
+            let legacy = laravel::storage::fake("local")?;
+            let hash = "ab".repeat(32);
+            let path = blob_path(&hash).unwrap();
+            legacy.put(&path, b"%PDF-legacy".as_slice()).await?;
+            let owner = "student_legacy";
+            let id = laravel::db::table("portal_archived_files")
+                .insert_get_id(
+                    laravel::db::values! {
+                        "owner_hash": owner, "kind": "modul", "sha256": hash,
+                        "source_url": "https://portal.invalid/legacy.pdf", "filename": "legacy.pdf",
+                        "mime": "application/pdf", "size": 11, "archived_at": laravel::now().timestamp(),
+                    },
+                    "id",
+                )
+                .await?;
+            let portal = laravel::config();
+            let store = ArchivedFileStore::new(portal.section::<PortalConfig>().archive.files.clone());
+            assert_eq!(store.contents(owner, id).await?.as_deref(), Some(b"%PDF-legacy".as_slice()));
+            assert!(!root.path().join(&path).exists());
+            assert_eq!(store.delete_owner(owner).await?, 1);
+            assert!(!legacy.exists(&path).await?);
+            Ok(())
+        })
+        .await
+}
+
 fn app() -> Application {
     crate::testing::configure()
         .with_envs([

@@ -1,8 +1,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use laravel::Result;
 use laravel::cookie::EncryptCookies;
+use laravel::db::{self, col};
 use laravel::http::{IntoMiddleware, Middleware, MiddlewareGroup, Next, Request, Response, header};
 use laravel::session::{Identity, Session, SessionStore, StartSession, Write};
 use laravel::time::ToSpan;
@@ -55,6 +57,93 @@ impl SessionStore for MobileSessionCache {
                 Ok(())
             })
             .await
+    }
+}
+
+pub(crate) async fn php_session(
+    id: &str,
+    lifetime: Duration,
+) -> Result<Option<Map<String, Value>>> {
+    if id.len() != 40 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Ok(None);
+    }
+    let cutoff = laravel::now()
+        .timestamp()
+        .as_second()
+        .saturating_sub(i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX));
+    let Some((payload,)) = db::table("sessions")
+        .select(["payload"])
+        .filter(col("id").eq(id))
+        .filter(col("last_activity").ge(cutoff))
+        .first::<(String,)>()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let session = STANDARD
+        .decode(payload)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    Ok(session.as_deref().and_then(|payload| {
+        let payload =
+            laravel::crypt::decrypt_string(payload).unwrap_or_else(|_| payload.to_owned());
+        serde_json::from_str(&payload).ok().or_else(|| {
+            let mut input = payload.as_str();
+            let parsed = php_value(&mut input, 0)?;
+            if !input.is_empty() {
+                return None;
+            }
+            parsed.as_object().cloned()
+        })
+    }))
+}
+
+fn php_value(input: &mut &str, depth: u8) -> Option<Value> {
+    if depth >= 16 {
+        return None;
+    }
+    if let Some(rest) = input.strip_prefix("N;") {
+        *input = rest;
+        return Some(Value::Null);
+    }
+    let (kind, rest) = input.split_once(':')?;
+    *input = rest;
+    match kind {
+        "s" => {
+            let (length, rest) = input.split_once(":\"")?;
+            let length = length.parse::<usize>().ok()?;
+            let value = rest.get(..length)?;
+            *input = rest.get(length..)?.strip_prefix("\";")?;
+            Some(Value::String(value.into()))
+        }
+        "a" => {
+            let (length, rest) = input.split_once(":{")?;
+            let length = length.parse::<usize>().ok()?;
+            *input = rest;
+            let mut values = Map::new();
+            for _ in 0..length {
+                let key = match php_value(input, depth + 1)? {
+                    Value::String(key) => key,
+                    Value::Number(key) => key.to_string(),
+                    _ => return None,
+                };
+                values.insert(key, php_value(input, depth + 1)?);
+            }
+            *input = input.strip_prefix('}')?;
+            Some(Value::Object(values))
+        }
+        "b" | "i" | "d" => {
+            let (value, rest) = input.split_once(';')?;
+            *input = rest;
+            match (kind, value) {
+                ("b", "0") => Some(Value::Bool(false)),
+                ("b", "1") => Some(Value::Bool(true)),
+                ("i", value) => value.parse::<i64>().ok().map(Value::from),
+                ("d", value) => value.parse::<f64>().ok().map(Value::from),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -158,6 +247,7 @@ pub struct StartPortalSession<T, S> {
     sessions: S,
     lifetime: Duration,
     force_token: bool,
+    php_database: bool,
 }
 
 impl<T, S> StartPortalSession<T, S> {
@@ -167,12 +257,19 @@ impl<T, S> StartPortalSession<T, S> {
             sessions,
             lifetime,
             force_token: false,
+            php_database: false,
         }
     }
 
     #[must_use]
     pub fn token_mode(mut self) -> Self {
         self.force_token = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_php_database(mut self) -> Self {
+        self.php_database = true;
         self
     }
 }
@@ -258,10 +355,17 @@ impl<T: MobileTokenStore, S: SessionStore> Middleware for PortalSessionDriver<T,
         } else {
             Write::New
         };
+        let php = if stored.is_none() && mobile.is_some() && start.php_database {
+            php_session(&id, start.lifetime).await?
+        } else {
+            None
+        };
+        let from_php = php.is_some();
         let attributes: Map<String, Value> = stored
             .as_deref()
             .map(serde_json::from_str)
             .transpose()?
+            .or(php)
             .unwrap_or_default();
         if attributes
             .get("campus_session_token")
@@ -298,7 +402,7 @@ impl<T: MobileTokenStore, S: SessionStore> Middleware for PortalSessionDriver<T,
             )
         };
         let bound = binding.0.lock().unwrap().take();
-        if bound.is_some_and(|bound| bound.session_id == id) {
+        if bound.is_some_and(|bound| bound.session_id == id) && (!from_php || replaced.is_some()) {
             if let Some(previous) = replaced {
                 start.sessions.destroy(&previous).await?;
             }

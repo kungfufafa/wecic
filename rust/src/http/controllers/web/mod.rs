@@ -2,7 +2,6 @@ pub(crate) mod auth;
 pub(crate) mod guest;
 pub(crate) mod legal;
 pub(crate) mod notebook;
-pub(crate) mod password;
 
 mod notebook_ai;
 

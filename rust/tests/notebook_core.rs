@@ -275,7 +275,7 @@ async fn provider_retries_overload_and_uses_fallback_for_unknown_model(app: Appl
         providers.chat().generate(&request()).await.unwrap().model,
         "backup"
     );
-    assert!(providers.chat().is_usable());
+    assert!(providers.chat().is_usable().await);
     drop(overload);
 }
 
@@ -298,8 +298,16 @@ async fn rejected_key_is_remembered_but_request_errors_are_not(app: Application)
             client.generate(&request()).await,
             Err(AiError::Misconfigured(ConfigurationProblem::Key))
         );
-        assert!(!client.is_usable());
+        assert!(!client.is_usable().await);
     }
+    let independent = AiProviders::new(&notebook, &services).unwrap();
+    assert_eq!(
+        independent.chat().generate(&request()).await,
+        Err(AiError::Misconfigured(ConfigurationProblem::Key))
+    );
+    services.gemini.key = Some("replacement-key".into());
+    let replacement = AiProviders::new(&notebook, &services).unwrap();
+    assert!(replacement.chat().is_usable().await);
     notebook.ai.provider = "openai".into();
     services.openai_compatible.key = None;
     Mock::given(path("/v1/chat/completions"))
@@ -315,7 +323,7 @@ async fn rejected_key_is_remembered_but_request_errors_are_not(app: Application)
             providers.chat().generate(&request()).await,
             Err(AiError::Rejected)
         );
-        assert!(providers.chat().is_usable());
+        assert!(providers.chat().is_usable().await);
     }
 }
 
@@ -434,7 +442,7 @@ async fn source_reader_transcribes_scan_lost_spacing_and_images_with_ingest_prov
     let reader = SourceReader::new(&notebook, &providers);
     assert_eq!(providers.chat().provider(), Provider::OpenAi);
     assert_eq!(reader.model_label(), "Google Gemini");
-    assert!(reader.model_is_usable());
+    assert!(reader.model_is_usable().await);
     for (data, mime) in [
         (SCAN, "application/pdf"),
         (LOST_SPACING, "application/pdf"),

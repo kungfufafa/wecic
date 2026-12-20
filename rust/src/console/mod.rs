@@ -16,7 +16,7 @@ pub mod sync_archives;
 pub use capture_fixtures::{CapturePortalFixturesCommand, MeetingSpec};
 pub use endpoints::PortalEndpointsCommand;
 pub use horizon::HorizonSnapshotCommand;
-pub use move_old_queue_jobs::{MoveOldQueueJobsCommand, map_legacy_queue_name};
+pub use move_old_queue_jobs::MoveOldQueueJobsCommand;
 pub use prune::{ModelPruneCommand, PRUNABLE_MODELS, PruneReport, prune_models};
 pub use recover_uploads::RecoverPortalUploadsCommand;
 pub use rekey_announcements::RekeyAnnouncementNotificationsCommand;

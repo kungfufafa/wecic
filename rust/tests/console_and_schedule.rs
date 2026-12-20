@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use app::config::portal::PortalConfig;
-use app::console::{CapturePortalFixturesCommand, MeetingSpec, map_legacy_queue_name};
+use app::console::{CapturePortalFixturesCommand, MeetingSpec};
 use app::jobs::{
     OperationState, QUEUE_BACKGROUND, QUEUE_DEFAULT, QUEUE_SESSIONS, SendAwayRemindersJob,
     SendPortalOutboxJob, SyncPortalArchiveJob, get_operation_state, record_operation_state,
@@ -14,7 +14,6 @@ use app::models::{
 };
 use laravel::Application;
 use laravel::cache;
-use laravel::db;
 use laravel::queue::fake;
 use laravel::testing::MakesConsoleRequests;
 use laravel::time::{Dates, SignedDuration, ToSpan};
@@ -230,55 +229,29 @@ async fn portal_send_outbox_expires_recovers_and_dispatches(
     Ok(())
 }
 
+#[cfg(unix)]
 #[laravel::test(app = test_app)]
-async fn portal_move_old_queue_jobs_migrates_legacy_queues(
+async fn portal_move_old_queue_jobs_runs_the_php_migration(
     app: Application,
 ) -> laravel::Result<()> {
-    assert_eq!(map_legacy_queue_name("campus-sessions"), QUEUE_SESSIONS);
-    assert_eq!(map_legacy_queue_name("campus-background"), QUEUE_BACKGROUND);
-    assert_eq!(map_legacy_queue_name("campus-uploads"), QUEUE_DEFAULT);
-    assert_eq!(map_legacy_queue_name("campus-refresh"), QUEUE_DEFAULT);
-    assert_eq!(map_legacy_queue_name("campus-notifications"), QUEUE_DEFAULT);
-
-    let now = laravel::now().timestamp().as_second();
-    db::query!(
-        "INSERT INTO jobs (queue, payload, attempts, reserved_at, available_at, created_at) \
-         VALUES ('campus-sessions', '{{}}', 0, NULL, {now}, {now}), \
-                ('campus-background', '{{}}', 0, NULL, {now}, {now}), \
-                ('campus-uploads', '{{}}', 0, NULL, {now}, {now})"
-    )
-    .insert()
-    .await?;
-
-    db::query!(
-        "INSERT INTO failed_jobs (uuid, connection, queue, payload, exception) \
-         VALUES ('11111111-1111-1111-1111-111111111111', 'database', 'campus-sessions', '{{}}', 'err')"
-    )
-    .insert()
-    .await?;
-
-    app.command("portal:move-old-queue-jobs")
+    let root = tempfile::tempdir()?;
+    let artisan = root.path().join("artisan");
+    std::fs::write(
+        &artisan,
+        "test \"$*\" = 'portal:move-old-queue-jobs --no-interaction --no-ansi' || exit 2\n\
+         test -f artisan || exit 3\n\
+         echo 'PHP migration ran'\n",
+    )?;
+    let command = format!(
+        "portal:move-old-queue-jobs --php-root {} --php-bin /bin/sh",
+        root.path().display()
+    );
+    app.command(&command)
         .await
         .assert_successful()
-        .assert_error_output_contains("Moved 3 queued job(s) and updated 1 failed job record(s)");
-
-    let rows = db::query!("SELECT queue FROM jobs ORDER BY id ASC")
-        .select()
-        .await?;
-    let queues: Vec<String> = rows
-        .iter()
-        .map(|row| row.try_get::<String>("queue").unwrap())
-        .collect();
-    assert_eq!(queues, vec!["sessions", "background", "default"]);
-
-    let failed = db::query!(
-        "SELECT connection, queue FROM failed_jobs WHERE uuid = '11111111-1111-1111-1111-111111111111'"
-    )
-    .select()
-    .await?;
-    assert_eq!(failed[0].try_get::<String>("connection")?, "redis");
-    assert_eq!(failed[0].try_get::<String>("queue")?, "sessions");
-
+        .assert_output_contains("PHP migration ran");
+    std::fs::write(&artisan, "exit 4\n")?;
+    app.command(&command).await.assert_exit_code(4);
     Ok(())
 }
 

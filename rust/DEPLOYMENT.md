@@ -24,6 +24,15 @@ PHP scheduler, the database, Redis, or Reverb. Keep those services running.
   Compose; the Rust processes share a volume for `/app/storage/app`, not PHP's
   storage. Check shared assets and file access before migrating any routes that
   depend on them.
+- Before starting the Rust services, provision `portal-archive`,
+  `notebook-uploads`, and `portal-outbox` under PHP's local private storage
+  (`./storage/app/private` by default; set `PHP_PRIVATE_STORAGE_PATH` if PHP
+  uses another host path). Compose fails if any source directory is missing.
+  Use the same non-root UID for PHP and Rust so both can access private files
+  and directories created by PHP. If PHP's UID differs from the image's
+  `wecic` user, set `RUST_RUN_USER` to PHP's numeric `uid:gid` and ensure that
+  user can also access the Rust named volume. Provision existing contents with
+  the same access and verify writes as both service users before cutover.
 - Copy `rust/.env.example` to a private file (`rust/.env` by default, or set
   `RUST_ENV_FILE` before invoking Compose). Set `APP_ENV=production`,
   `APP_DEBUG=false`, `PORTAL_DEMO=false`, the public HTTPS `APP_URL`, and
@@ -37,7 +46,8 @@ PHP scheduler, the database, Redis, or Reverb. Keep those services running.
 | Database | Set Rust `DB_CONNECTION` and `DATABASE_URL` for the same database as PHP (`DB_*` or `DB_URL` on the PHP side). Use MySQL or PostgreSQL in production. Back up and finish PHP migrations first: Rust's baseline no-ops when all 25 shared tables exist and rejects a partial baseline. Set `DB_QUEUE_FAILED_TABLE=rust_failed_jobs`; Rust's forward migration creates this separate table. Rehearse migrations on a copy; both runtimes record migrations in `migrations`. Never roll back database schema as part of traffic rollback. |
 | Redis | Use `QUEUE_CONNECTION=redis` and a reachable `REDIS_URL` on the shared Redis service. Use distinct Rust `REDIS_DB` and `REDIS_CACHE_DB` values that don't collide with PHP; omit the database from the URL when using these selectors. For Redis deployments without logical DB selection, use a separate Redis endpoint. The worker reads the explicit Rust job queues (`sessions`, `default`, and `background`) as well as the connection's fallback queue (`RUST_QUEUE_NAME`, default `rust-default`). Never point this worker at PHP Horizon's Redis database: the queue names overlap, but the job formats differ. Rust 0.4.0 does not read `REDIS_QUEUE_RETRY_AFTER`; keep PHP's own tuning unchanged. |
 | Sessions and cache | Use `SESSION_DRIVER=cookie` with a Rust-specific `SESSION_COOKIE`; use `CACHE_STORE=memory` for isolated cache or `redis` with a Rust cache DB and prefix. Stock Laravel Rust 0.4.0 DB session/cache formats aren't compatible with PHP. Keep login and its authenticated routes on the same runtime; reauthenticate when moving them. A request that reaches the wrong runtime returns unauthenticated without revoking the token in the shared database. |
-| Outbox | While PHP owns outbox processing, set `PORTAL_OUTBOX_ENABLED=false` in the Rust environment. Before switching, give Rust access to queued attachments under `portal-outbox/` on the local storage disk and stop PHP outbox processing. The runtimes use separate cache locks and must not process the same outbox concurrently. |
+| Private files | New local archive blobs and notebook uploads use the shared bind mounts. Rust still reads existing files from its named volume if they are absent on the shared disk; account erasure removes copies from both. Before routing legacy Rust files to PHP, copy the corresponding archive blobs and notebook uploads to shared storage: PHP does not read the Rust volume. |
+| Outbox | While PHP owns outbox processing, set `PORTAL_OUTBOX_ENABLED=false` in the Rust environment. Stop PHP outbox processing before switching. The Rust worker can read existing database-queued attachments from the shared mount or legacy volume; the Rust HTTP outbox's encrypted queue files stay on the Rust volume. The runtimes use separate cache locks and must not process the same outbox concurrently. |
 | Sanctum and encryption | Keep `SANCTUM_TOKEN_PREFIX=mycic_` (or the PHP site's configured prefix) and token expiry policy aligned; both use the shared `personal_access_tokens` table. Match PHP's `APP_KEY`, cipher (`APP_CIPHER`, normally AES-256-CBC) and `APP_PREVIOUS_KEYS`, plus `PORTAL_OWNER_KEY`/`PORTAL_PREVIOUS_OWNER_KEYS` if set. Verify token access and decryption in staging. Do not rotate keys during cutover. |
 
 ## Build, start and verify

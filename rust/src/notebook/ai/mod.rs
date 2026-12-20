@@ -2,11 +2,13 @@ mod anthropic;
 mod gemini;
 mod openai;
 
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use laravel::cache;
 use reqwest::{Client, RequestBuilder, Url, redirect::Policy};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::config::notebook::NotebookConfig;
@@ -153,7 +155,7 @@ pub struct AiResult {
     pub stop: Stop,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ConfigurationProblem {
     Key,
     Model,
@@ -208,7 +210,6 @@ pub struct AiClient {
     driver: Driver,
     http: Client,
     request_budget: u64,
-    rejected: Arc<Mutex<Option<(ConfigurationProblem, Instant)>>>,
 }
 
 pub struct AiProviders {
@@ -247,7 +248,6 @@ impl AiProviders {
             },
             http: http.clone(),
             request_budget,
-            rejected: Arc::default(),
         };
         let chat_client = build(chat);
         Ok(Self {
@@ -330,24 +330,45 @@ impl AiClient {
         }
     }
 
-    pub fn misconfiguration(&self) -> Option<ConfigurationProblem> {
-        self.rejected
-            .lock()
-            .ok()?
-            .as_ref()
-            .filter(|(_, at)| at.elapsed() < REJECTION_TTL)
-            .map(|(cause, _)| *cause)
+    fn rejection_key(&self) -> String {
+        let settings = self.driver.settings();
+        let reasoning = match &self.driver {
+            Driver::Gemini(_, budget) => json!(budget),
+            Driver::Anthropic(config) => json!([config.effort, config.thinking_headroom]),
+            Driver::OpenAi(_) => Value::Null,
+        };
+        let fingerprint = Sha256::digest(
+            json!([
+                settings.key,
+                settings.model,
+                settings.fallback,
+                settings.base_url,
+                reasoning
+            ])
+            .to_string(),
+        );
+        format!(
+            "notebook-ai:misconfigured:{}:{fingerprint:x}",
+            self.provider().name()
+        )
     }
 
-    pub fn is_usable(&self) -> bool {
-        self.is_configured() && self.misconfiguration().is_none()
+    pub async fn misconfiguration(&self) -> Option<ConfigurationProblem> {
+        if !self.is_configured() {
+            return None;
+        }
+        cache::get(&self.rejection_key()).await.ok().flatten()
+    }
+
+    pub async fn is_usable(&self) -> bool {
+        self.is_configured() && self.misconfiguration().await.is_none()
     }
 
     pub async fn generate(&self, request: &AiRequest) -> Result<AiResult, AiError> {
         if !self.is_configured() {
             return Err(AiError::NotConfigured(self.label().into()));
         }
-        if let Some(cause) = self.misconfiguration() {
+        if let Some(cause) = self.misconfiguration().await {
             return Err(AiError::Misconfigured(cause));
         }
         let capabilities = self.capabilities();
@@ -456,9 +477,7 @@ impl AiClient {
             } else {
                 ConfigurationProblem::Model
             };
-            if let Ok(mut rejected) = self.rejected.lock() {
-                *rejected = Some((cause, Instant::now()));
-            }
+            let _ = cache::put(&self.rejection_key(), cause, REJECTION_TTL).await;
             return Err(AiError::Misconfigured(cause));
         }
         Err(last_error)
