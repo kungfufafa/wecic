@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use laravel::Result;
@@ -18,18 +19,65 @@ async fn owner(auth: &Auth, token: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let config = laravel::config();
-    let key = config
-        .section::<PortalConfig>()
-        .archive
-        .owner_key
-        .as_deref()
-        .or(config.app.key.as_deref())
-        .unwrap_or("campus-observability");
+    let archive = &config.section::<PortalConfig>().archive;
+    let pinned = archive.owner_key.as_deref().filter(|key| !key.is_empty());
+    let app_key = config.app.key.as_deref().filter(|key| !key.is_empty());
+    let key = pinned.or(app_key).unwrap_or("campus-observability");
     let username = campus.username.trim().to_ascii_lowercase();
-    Ok(Some(format!(
+    let owner = owner_hash(key, &username);
+    let mut seen = HashSet::from([key]);
+    for previous in archive
+        .previous_owner_keys
+        .iter()
+        .map(String::as_str)
+        .chain(app_key.filter(|_| pinned.is_some()))
+        .chain(config.app.previous_keys.iter().map(String::as_str))
+    {
+        if !previous.is_empty()
+            && seen.insert(previous)
+            && let Err(error) =
+                adopt_notification_owner(&owner_hash(previous, &username), &owner).await
+        {
+            laravel::report(error);
+        }
+    }
+    Ok(Some(owner))
+}
+
+fn owner_hash(key: &str, username: &str) -> String {
+    format!(
         "student_{}",
         hex::encode(&hmac_sha256(key.as_bytes(), username.as_bytes())[..8])
-    )))
+    )
+}
+
+async fn adopt_notification_owner(from: &str, to: &str) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    db::transaction(async |_| {
+        let legacy = PortalNotification::query().filter(PortalNotification::for_owner(from));
+        if legacy.exists().await? {
+            let taken = PortalNotification::query()
+                .filter(PortalNotification::for_owner(to))
+                .pluck(PortalNotification::dedupe_key)
+                .await?;
+            for keys in taken.chunks(500) {
+                PortalNotification::query()
+                    .filter(PortalNotification::for_owner(from))
+                    .filter(PortalNotification::dedupe_key.is_in(keys.iter().map(String::as_str)))
+                    .delete()
+                    .await?;
+            }
+            legacy.update().owner_hash(to).await?;
+        }
+        db::table("portal_push_tokens")
+            .filter(col("owner_hash").eq(from))
+            .update(values! { "owner_hash": to })
+            .await?;
+        Ok(())
+    })
+    .await
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use app::auth::sanctum::hash_sanctum_token;
 use app::config::portal::PortalConfig;
-use app::models::PortalNotification;
+use app::models::{PortalNotification, PortalPushToken};
 use laravel::db::{self, values};
 use laravel::testing::prelude::*;
 use laravel::{Application, Result, cache};
@@ -17,6 +17,7 @@ fn app() -> Application {
             ("CAMPUS_LOGIN_RATE_LIMIT_ATTEMPTS", "2"),
             ("CAMPUS_ACTION_RATE_LIMIT_ATTEMPTS", "1"),
             ("PORTAL_OWNER_KEY", "fixture-owner-key"),
+            ("PORTAL_PREVIOUS_OWNER_KEYS", "former-fixture-key"),
         ])
         .refresh_database()
         .create()
@@ -231,6 +232,61 @@ async fn notifications_are_owner_scoped_paged_and_writable_offline(app: Applicat
         .await
         .assert_status(422)
         .assert_json_path("errors.limit.0", "Jumlah notifikasi maksimal 50.");
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn notification_reads_adopt_rotated_owner_rows(app: Application) -> Result<()> {
+    let info = campus_session(&app, "rotated-owner-test", false).await?;
+    let bearer = mobile_session("rotated-owner-test", info).await?;
+    let current = "student_59caf222949bf0ea";
+    let former = "student_24d663a5b2acda6f";
+    let newer = PortalNotification::factory()
+        .for_owner(current)
+        .read()
+        .create()
+        .await?;
+    let duplicate = PortalNotification::factory()
+        .for_owner(former)
+        .state(move |notice, _| notice.dedupe_key(newer.dedupe_key.clone()))
+        .create()
+        .await?;
+    let older = PortalNotification::factory()
+        .for_owner(former)
+        .create()
+        .await?;
+    let device = PortalPushToken::factory()
+        .for_owner(former)
+        .create()
+        .await?;
+
+    app.get("/api/v1/notifications")
+        .header("authorization", &bearer)
+        .await
+        .assert_ok()
+        .assert_json_path("data.unread_count", 1)
+        .assert_json_path("data.items.0.id", older.id)
+        .assert_json_path("data.items.1.id", newer.id)
+        .assert_json_path("data.items.1.is_read", true);
+    assert!(PortalNotification::find(duplicate.id).await?.is_none());
+    assert_eq!(
+        PortalNotification::find(older.id)
+            .await?
+            .unwrap()
+            .owner_hash,
+        current
+    );
+    assert_eq!(
+        PortalNotification::query()
+            .filter(PortalNotification::for_owner(former))
+            .count()
+            .await?,
+        0
+    );
+    assert_eq!(
+        PortalPushToken::find(device.id).await?.unwrap().owner_hash,
+        current
+    );
     Ok(())
 }
 
