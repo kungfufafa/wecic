@@ -1674,10 +1674,20 @@ fn build_endpoints(urls: &PortalUrls) -> BTreeMap<String, PortalEndpointConfig> 
 impl PortalPhpCacheConfig {
     fn from_env(env: &Env) -> Option<Self> {
         let store: String = env.get("PORTAL_PHP_CACHE_STORE")?;
+        let app_name = env
+            .get::<String>("APP_NAME")
+            .unwrap_or_else(|| "laravel".into());
+        let app_slug = app_name
+            .replace('@', " at ")
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase();
         let cache_prefix: String = env
             .get("PORTAL_PHP_CACHE_PREFIX")
             .or_else(|| env.get("CACHE_PREFIX"))
-            .unwrap_or_else(|| "laravel-cache-".into());
+            .unwrap_or_else(|| format!("{app_slug}-cache-"));
         let (store, prefix) = match store.as_str() {
             "database" => (
                 PortalPhpCacheStore::Database {
@@ -1691,7 +1701,7 @@ impl PortalPhpCacheConfig {
             "redis" => {
                 let redis_prefix: String = env
                     .get("REDIS_PREFIX")
-                    .unwrap_or_else(|| "laravel-database-".into());
+                    .unwrap_or_else(|| format!("{app_slug}-database-"));
                 (
                     PortalPhpCacheStore::Redis {
                         connection: env
