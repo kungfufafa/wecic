@@ -8,11 +8,13 @@ use scraper::{ElementRef, Html, Selector};
 use serde_json::{Value, json};
 
 use super::{auth, forget_campus, portal_client, token};
+use crate::config::portal::PortalConfig;
 use crate::demo::Mode;
 use crate::extractors::ensure_not_login;
 use crate::http::middleware::error_envelope;
 use crate::http::requests::{FormRequest, PortalPasswordChangeRequest, RequestContext};
-use crate::portal::{PortalConnection, PortalError, PortalSessionManager};
+use crate::portal::{PortalClient, PortalConnection, PortalError, PortalSessionManager};
+use crate::snapshots::{OfflineAccess, SnapshotError};
 
 const CURRENT: &[&str] = &[
     "data[passwordold]",
@@ -88,7 +90,17 @@ pub(crate) async fn change(session: Session, mut request: Request) -> laravel::R
             }
             Ok(Response::new(Json(body)).with_status(if success { 200 } else { 422 }))
         }
-        Err(error) => Ok(failure(&session, error, "Gagal mengubah password.")),
+        Err(SnapshotError::Portal(error)) => {
+            Ok(failure(&session, error, "Gagal mengubah password."))
+        }
+        Err(error) => {
+            laravel::report(laravel::Error::new(503, error));
+            Ok(auth::failure(
+                503,
+                "Password kampus sudah diubah, tetapi akses offline belum dapat diperbarui.",
+                true,
+            ))
+        }
     }
 }
 
@@ -108,6 +120,7 @@ struct PasswordPage {
     fields: BTreeMap<String, FormField>,
     password_fields: [String; 3],
     simulated: bool,
+    offline: OfflineAccess,
 }
 
 struct FormField {
@@ -170,6 +183,10 @@ fn form_fields(form: ElementRef<'_>) -> BTreeMap<String, FormField> {
 
 async fn load(token: &str) -> Result<PasswordPage, PortalError> {
     let client = portal_client()?;
+    load_with_client(token, client).await
+}
+
+async fn load_with_client(token: &str, client: PortalClient) -> Result<PasswordPage, PortalError> {
     let (_, form_url) = client.endpoint("password_form")?;
     let (_, submit_url) = client.endpoint("password_submit")?;
     let manager = PortalSessionManager::new(client.clone());
@@ -218,7 +235,13 @@ async fn load(token: &str) -> Result<PasswordPage, PortalError> {
             Some(action) => client.guard().resolve(action, &referer)?,
             None => submit_url,
         };
+        let config = laravel::config();
         return Ok(PasswordPage {
+            offline: OfflineAccess::new(
+                config.section::<PortalConfig>().clone(),
+                manager.clone(),
+                config.app.key.as_deref(),
+            ),
             manager,
             connection,
             referer,
@@ -234,16 +257,25 @@ async fn load(token: &str) -> Result<PasswordPage, PortalError> {
 async fn submit(
     token: &str,
     form: PortalPasswordChangeRequest,
-) -> Result<(bool, bool), PortalError> {
+) -> Result<(bool, bool), SnapshotError> {
     let page = load(token).await?;
+    submit_page(token, page, form).await
+}
+
+async fn submit_page(
+    token: &str,
+    page: PasswordPage,
+    form: PortalPasswordChangeRequest,
+) -> Result<(bool, bool), SnapshotError> {
     let mut fields = page
         .fields
         .into_iter()
         .map(|(name, field)| (name, field.value))
         .collect::<BTreeMap<_, _>>();
+    let new_password = form.new_password;
     fields.extend(page.password_fields.into_iter().zip([
         form.current_password,
-        form.new_password,
+        new_password.clone(),
         form.new_password_confirmation,
     ]));
     let html = page
@@ -257,6 +289,12 @@ async fn submit(
     let success = change_confirmed(&html);
     if success && !page.simulated {
         let _ = page.manager.forget_stored_credentials(token).await;
+        if page.offline.enabled() || page.offline.background_configured() {
+            page.offline
+                .remember_online(token, &new_password, None)
+                .await
+                .map_err(|error| laravel::Error::new(503, error))?;
+        }
     }
     Ok((success, page.simulated))
 }
@@ -289,6 +327,115 @@ fn change_confirmed(html: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "sqlite")]
+    fn archive_app() -> laravel::Application {
+        crate::testing::configure()
+            .with_envs([
+                ("DB_CONNECTION", "sqlite"),
+                ("DATABASE_URL", "sqlite::memory:"),
+                ("PORTAL_ARCHIVE_ENABLED", "true"),
+                ("PORTAL_ARCHIVE_OFFLINE_LOGIN", "true"),
+            ])
+            .refresh_database()
+            .create()
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[laravel::test(app = archive_app)]
+    async fn confirmed_password_change_replaces_the_offline_verifier(_app: laravel::Application) {
+        use laravel::config::Env;
+        use wiremock::matchers::{body_string_contains, method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        use crate::snapshots::OfflineLogin;
+
+        let server = MockServer::start().await;
+        let env: Env = [("CAMPUS_BASE_URL", server.uri())].into_iter().collect();
+        let client = PortalClient::for_mock_server(PortalConfig::from_env(&env));
+        for (verb, key, value, html) in [
+            (
+                "GET",
+                "mod",
+                "",
+                r#"<form method="post" action="?mod=loginact"><input name="txt_username"><input type="password" name="txt_password"></form>"#,
+            ),
+            ("POST", "mod", "loginact", "Dashboard Mahasiswa"),
+            (
+                "GET",
+                "act",
+                "dashboard",
+                r#"<h1 class="student-name">Example Student</h1><a href="?mod=logout">Log out</a>"#,
+            ),
+            (
+                "GET",
+                "act",
+                "password",
+                r#"<form method="post" action="?mod=student&amp;act=passwordact"><input name="passwordold"><input name="password"><input name="konfirm"></form>"#,
+            ),
+        ] {
+            let mock = Mock::given(method(verb));
+            let mock = if value.is_empty() {
+                mock.and(wiremock::matchers::query_param_is_missing(key))
+            } else {
+                mock.and(query_param(key, value))
+            };
+            mock.respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("set-cookie", "sid=fixture; Path=/portal/")
+                    .set_body_string(html),
+            )
+            .mount(&server)
+            .await;
+        }
+        Mock::given(method("POST"))
+            .and(query_param("act", "passwordact"))
+            .and(body_string_contains("password=new-fixture-password"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Password berhasil diubah."))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let manager = PortalSessionManager::new(client.clone());
+        let (token, _) = manager
+            .create_session("202301001", "old-fixture-password", true)
+            .await
+            .unwrap();
+        let page = load_with_client(&token, client).await.unwrap();
+        let offline = page.offline.clone();
+        offline
+            .remember_online(&token, "old-fixture-password", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            submit_page(
+                &token,
+                page,
+                PortalPasswordChangeRequest {
+                    current_password: "old-fixture-password".into(),
+                    new_password: "new-fixture-password".into(),
+                    new_password_confirmation: "new-fixture-password".into()
+                }
+            )
+            .await
+            .unwrap(),
+            (true, false),
+        );
+        assert!(matches!(
+            offline
+                .login("202301001", "old-fixture-password")
+                .await
+                .unwrap(),
+            OfflineLogin::WrongPassword
+        ));
+        assert!(matches!(
+            offline
+                .login("202301001", "new-fixture-password")
+                .await
+                .unwrap(),
+            OfflineLogin::Authenticated { .. }
+        ));
+    }
 
     #[test]
     fn password_fields_follow_an_empty_form_between_table_rows() {
