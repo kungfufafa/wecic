@@ -73,27 +73,32 @@ impl OfflineAccess {
         owner_key(username, &self.owner_secret)
     }
 
-    async fn adopt_owner(&self, username: &str) -> String {
-        let owner = self.owner_for_username(username);
+    pub(crate) fn owner_keys_for_username(&self, username: &str) -> Vec<String> {
         let app = &laravel::config().app;
         let prior_app_key =
             nonempty(self.config.archive.owner_key.as_deref()).and(app.key.as_deref());
         let mut seen = HashSet::new();
-        for secret in self
-            .config
-            .archive
-            .previous_owner_keys
-            .iter()
-            .map(String::as_str)
+        std::iter::once(self.owner_secret.as_str())
+            .chain(
+                self.config
+                    .archive
+                    .previous_owner_keys
+                    .iter()
+                    .map(String::as_str),
+            )
             .chain(prior_app_key)
             .chain(app.previous_keys.iter().map(String::as_str))
-            .filter(|secret| !secret.is_empty() && *secret != self.owner_secret)
-        {
-            let previous = owner_key(username, secret);
-            if previous != owner
-                && seen.insert(previous.clone())
-                && super::rekey::move_owner(&previous, &owner).await.is_err()
-            {
+            .filter(|secret| !secret.is_empty())
+            .map(|secret| owner_key(username, secret))
+            .filter(|owner| seen.insert(owner.clone()))
+            .collect()
+    }
+
+    async fn adopt_owner(&self, username: &str) -> String {
+        let mut owners = self.owner_keys_for_username(username).into_iter();
+        let owner = owners.next().expect("primary owner key is configured");
+        for previous in owners {
+            if super::rekey::move_owner(&previous, &owner).await.is_err() {
                 break;
             }
         }

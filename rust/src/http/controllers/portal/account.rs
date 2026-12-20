@@ -83,12 +83,16 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
         config.app.key.as_deref(),
     );
     let owner = offline.owner_for_username(&campus.username);
-    let mut sessions = cache::get::<BTreeMap<String, String>>(&owner_sessions(&owner))
-        .await?
-        .unwrap_or_default();
+    let owners = offline.owner_keys_for_username(&campus.username);
+    let mut sessions = BTreeMap::new();
+    for key in &owners {
+        if let Some(tracked) = cache::get::<BTreeMap<String, String>>(&owner_sessions(key)).await? {
+            sessions.extend(tracked);
+        }
+    }
     sessions.insert(token.clone(), session.id());
     let mut mobile_ids: BTreeSet<i64> = PortalPushToken::query()
-        .filter(PortalPushToken::owner_hash.eq(&owner))
+        .filter(PortalPushToken::owner_hash.is_in(owners.clone()))
         .pluck::<_, Option<i64>>(PortalPushToken::portal_mobile_session_id)
         .await?
         .into_iter()
@@ -134,34 +138,35 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
     }
 
     let snapshot_store = SnapshotStore::new(portal.sync.snapshot_retention);
-    for version in PortalArchiveVersion::query()
-        .filter(PortalArchiveVersion::for_owner(&owner))
-        .get()
-        .await?
-    {
-        let key = DatasetKey::new(
-            version.dataset,
-            version
-                .params
-                .and_then(|value| value.as_object().cloned())
-                .unwrap_or_default(),
-        );
-        snapshot_store.forget(&owner, &key).await?;
+    let archive = DataArchive::new(portal.clone());
+    let archived_files = ArchivedFileStore::new(portal.archive.files.clone());
+    let (mut versions, mut files) = (0, 0);
+    for key in &owners {
+        for version in PortalArchiveVersion::query()
+            .filter(PortalArchiveVersion::for_owner(key))
+            .get()
+            .await?
+        {
+            let dataset = DatasetKey::new(
+                version.dataset,
+                version
+                    .params
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default(),
+            );
+            snapshot_store.forget(key, &dataset).await?;
+        }
+        for dataset in portal.datasets.keys() {
+            snapshot_store
+                .forget(key, &DatasetKey::unparameterized(dataset))
+                .await?;
+        }
+        versions += archive.delete_owner(key).await?;
+        files += archived_files.delete_owner(key).await?;
     }
-    for dataset in portal.datasets.keys() {
-        snapshot_store
-            .forget(&owner, &DatasetKey::unparameterized(dataset))
-            .await?;
-    }
-    let versions = DataArchive::new(portal.clone())
-        .delete_owner(&owner)
-        .await?;
-    let files = ArchivedFileStore::new(portal.archive.files.clone())
-        .delete_owner(&owner)
-        .await?;
     let notebook_disk = storage::disk(&config.section::<NotebookConfig>().uploads.disk)?;
     let notebooks = Notebook::query()
-        .filter(Notebook::for_owner(&owner))
+        .filter(Notebook::owner_hash.is_in(owners.clone()))
         .get()
         .await?;
     for notebook in &notebooks {
@@ -177,7 +182,7 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
     }
     let outbox_disk = storage::disk("local")?;
     for path in PortalOutboxItem::query()
-        .filter(PortalOutboxItem::for_owner(&owner))
+        .filter(PortalOutboxItem::owner_hash.is_in(owners.clone()))
         .pluck::<_, Option<String>>(PortalOutboxItem::file_path)
         .await?
         .into_iter()
@@ -197,7 +202,7 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
             ("offline_accounts", "portal_offline_accounts"),
         ] {
             let count = db::table(table)
-                .filter(col("owner_hash").eq(&owner))
+                .filter(col("owner_hash").is_in(owners.clone()))
                 .delete()
                 .await?;
             deleted.insert(key.into(), json!(count));
@@ -225,7 +230,9 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
             .delete()
             .await?;
     }
-    cache::forget(&owner_sessions(&owner)).await?;
+    for key in &owners {
+        cache::forget(&owner_sessions(key)).await?;
+    }
     deleted.extend([
         ("versions".into(), json!(versions)),
         ("files".into(), json!(files)),

@@ -192,6 +192,31 @@ async fn account_deletion_revokes_php_expo_session_before_its_first_rust_request
 }
 
 #[laravel::test(app = app)]
+async fn account_deletion_removes_rows_recorded_under_a_previous_owner_key(
+    app: Application,
+) -> Result<()> {
+    let info = campus_session(&app, "delete-rotated-owner", true).await?;
+    let bearer = mobile_session("delete-rotated-owner", info).await?;
+    let old = PortalNotification::factory()
+        .for_owner("student_24d663a5b2acda6f")
+        .create()
+        .await?;
+    let other = PortalNotification::factory()
+        .for_owner("student_other_account")
+        .create()
+        .await?;
+    app.delete("/api/account")
+        .header("authorization", &bearer)
+        .json(json!({"confirm": true}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.notifications", 1);
+    assert!(PortalNotification::find(old.id).await?.is_none());
+    assert!(PortalNotification::find(other.id).await?.is_some());
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn account_deletion_revokes_the_mobile_token(app: Application) -> Result<()> {
     let info = campus_session(&app, "delete-account", true).await?;
     let bearer = mobile_session("delete-account", info).await?;
