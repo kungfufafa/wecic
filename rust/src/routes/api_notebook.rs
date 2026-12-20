@@ -55,6 +55,12 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
                     review::import,
                 );
                 route.post("/notebooks/{notebook}/notes", messages::store_note);
+                route
+                    .post(
+                        "/notebooks/{notebook}/notes/{message}/source",
+                        sources::note_to_source,
+                    )
+                    .middleware(PortalRateLimiter::NotebookSources);
                 route.patch("/notebooks/{notebook}", notebooks::update);
                 route.delete("/notebooks/{notebook}", notebooks::destroy);
                 route.patch("/notebooks/{notebook}/messages/{message}", messages::update);

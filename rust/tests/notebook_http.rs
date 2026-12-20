@@ -232,6 +232,26 @@ async fn notes_copy_text_and_quiz_practice_scores_server_side(app: Application) 
         .assert_json_path("data.message.context.practice.score", 1)
         .assert_json_path("data.message.context.practice.total", 2)
         .assert_json_path("data.message.context.practice.missed", vec![1]);
+    app.post("/api/v1/notebooks/1/notes/3/source")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .await
+        .assert_status(201)
+        .assert_json_path("data.source.status", "ready")
+        .assert_json_path("data.source.title", "Edited note")
+        .assert_json_path("data.source.summary", serde_json::Value::Null)
+        .assert_json_path("data.message.context.note_source.id", 1);
+    app.get("/api/notebooks/1/sources/1/chunks")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.chunks.0.content", "Edited note");
+    app.post("/api/notebooks/1/notes/3/source")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .await
+        .assert_status(422)
+        .assert_json_path("message", "Catatan ini sudah menjadi sumber. Hapus sumber lamanya dulu bila ingin memakai isi terbarunya.");
     app.delete("/api/v1/notebooks/1/messages/3")
         .header("x-csrf-token", "csrf")
         .with_session(session.clone())

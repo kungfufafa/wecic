@@ -1,13 +1,72 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use laravel::Result;
+use laravel::db::{self, values};
 use laravel::http::{Request, Response};
+use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::models::{NotebookChunk, NotebookMessage, NotebookSource};
+use crate::models::{Notebook, NotebookChunk, NotebookMessage, NotebookSource};
 
-use super::{finish, invalid, iso, owned_notebook, route_id, status};
+use super::{finish, invalid, iso, library, messages, owned_notebook, route_id, status};
+
+static NOTE_MARKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)|[*_`]+").unwrap());
+
+pub(crate) async fn note_to_source(request: Request) -> Response {
+    let result = async {
+        let (Some(id), Some(message)) = (route_id(&request,"notebook"), route_id(&request,"message")) else {
+            return Ok(status(404,"Endpoint tidak ditemukan.",None));
+        };
+        let Some(notebook) = owned_notebook(&request,id).await? else {
+            return Ok(status(404,"Notebook tidak ditemukan.",None));
+        };
+        let Some(mut note) = notebook.messages().filter(NotebookMessage::id.eq(message)).first().await? else {
+            return Ok(status(404,"Pesan tidak ditemukan.",None));
+        };
+        if note.kind != NotebookMessage::KIND_NOTE {
+            return Ok(status(404,"Catatan tidak ditemukan.",None));
+        }
+        if note.content.trim().is_empty() {
+            return Ok(status(422,"Catatan ini masih kosong.",None));
+        }
+        if let Some(converted) = note.context.as_ref().and_then(|context| super::integer(&context["note_source"]["id"]))
+            && notebook.sources().filter(NotebookSource::id.eq(converted)).exists().await? {
+            return Ok(status(422,"Catatan ini sudah menjadi sumber. Hapus sumber lamanya dulu bila ingin memakai isi terbarunya.",None));
+        }
+        if notebook.sources().count().await? >= library::source_limit(&notebook) as u64 {
+            return Ok(status(422,"Notebook ini sudah mencapai batas jumlah sumber.",None));
+        }
+        let title = note.content.split(['\n','\r','\u{000b}','\u{000c}','\u{0085}','\u{2028}','\u{2029}'])
+            .map(|line| NOTE_MARKS.replace_all(line,"").trim().to_owned())
+            .find(|line| !line.is_empty())
+            .map(|mut title| {
+                if let Some((i,_)) = title.char_indices().nth(117) {
+                    title.truncate(i);
+                    title = format!("{}…",title.trim_end());
+                }
+                title
+            }).unwrap_or_else(|| format!("Catatan {}",library::today().strftime("%d-%m-%Y")));
+        let source = library::add_text(&notebook,&title,&note.content).await?;
+        let now = laravel::now().timestamp();
+        let context = note.context.get_or_insert_with(|| json!({}));
+        if !context.is_object() { *context = json!({}); }
+        context["note_source"] = json!({"id":source.id,"title":source.title,"at":iso(now)});
+        db::transaction(async |_| {
+            db::table("notebook_messages").filter(NotebookMessage::id.eq(message))
+                .update(values! {"context":context.clone(),"updated_at":now}).await?;
+            db::table("notebooks").filter(Notebook::id.eq(id))
+                .update(values! {"updated_at":now}).await?;
+            Ok::<_,laravel::Error>(())
+        }).await?;
+        Ok(status(201,"Catatan menjadi sumber.",Some(json!({
+            "source":payload(&source),"message":messages::payload(&note),
+        }))))
+    }.await;
+    finish(result, "Gagal menjadikan catatan sumber")
+}
 
 fn strings(value: Option<&Value>) -> Vec<&str> {
     value

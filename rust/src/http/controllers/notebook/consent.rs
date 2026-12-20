@@ -21,6 +21,12 @@ pub(super) struct Processors {
 }
 
 impl Processors {
+    pub(super) async fn granted(&self, owner: &str) -> Result<bool> {
+        Ok(record(owner)
+            .await?
+            .is_some_and(|row| row.granted_at.is_some() && self.covers(row.provider.as_deref())))
+    }
+
     pub(super) fn from_providers(providers: &AiProviders) -> Self {
         let chat = providers.chat();
         let ingest = providers.ingest();
