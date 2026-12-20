@@ -9,7 +9,9 @@ use url::Url;
 
 use crate::config::{notebook::NotebookConfig, services::ServicesConfig};
 use crate::models::NotebookAiSetting;
-use crate::notebook::ai::{AiError, AiProviders};
+use crate::notebook::ai::{
+    AiClient, AiError, AiProviders, AiRequest, AiResult, ConfigurationProblem, Provider,
+};
 
 use super::{auth::owner, consent::Processors, finish, invalid, status};
 
@@ -102,6 +104,33 @@ impl OwnerSettings {
         self.providers()
             .map(|providers| Processors::from_providers(&providers))
             .map_err(Into::into)
+    }
+
+    pub(super) async fn check_endpoint(
+        &self,
+        client: &AiClient,
+    ) -> std::result::Result<(), AiError> {
+        if client.provider() == Provider::OpenAi
+            && let Some(base_url) = &self.base_url
+        {
+            let url = Url::parse(base_url)
+                .ok()
+                .filter(|url| url.scheme() == "https")
+                .ok_or(AiError::Misconfigured(ConfigurationProblem::Model))?;
+            if !public_endpoint(&url).await {
+                return Err(AiError::Misconfigured(ConfigurationProblem::Model));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn generate(
+        &self,
+        client: &AiClient,
+        request: &AiRequest,
+    ) -> std::result::Result<AiResult, AiError> {
+        self.check_endpoint(client).await?;
+        client.generate(request).await
     }
 
     fn usable(&self, provider: usize, server: &ServicesConfig) -> bool {

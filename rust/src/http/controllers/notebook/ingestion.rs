@@ -412,7 +412,14 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
     } else {
         None
     };
-    match reader.read(&body, mime, &filename).await {
+    let read = async {
+        if by_model {
+            settings.check_endpoint(providers.ingest()).await?;
+        }
+        reader.read(&body, mime, &filename).await
+    }
+    .await;
+    match read {
         Ok(read) => {
             let chat = providers.chat();
             let summarize = consent
@@ -426,7 +433,7 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
                 source.id,
                 read.pages,
                 read.truncated,
-                summarize.then_some(chat),
+                summarize.then_some((&settings, chat)),
             )
             .await
         }

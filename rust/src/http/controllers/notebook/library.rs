@@ -106,7 +106,7 @@ pub(super) async fn add_text(
         && settings.processors()?.granted(&notebook.owner_hash).await?
         && spend_read(&notebook.owner_hash, false).await?.is_some()
     {
-        Some(provider)
+        Some((&settings, provider))
     } else {
         None
     };
@@ -137,7 +137,7 @@ pub(super) async fn index(
     source: i64,
     pages: Vec<SourcePage>,
     mut truncated: bool,
-    summarize: Option<&AiClient>,
+    summarize: Option<(&OwnerSettings, &AiClient)>,
 ) -> Result<()> {
     let mut chunks = Vec::new();
     let mut total = 0;
@@ -160,8 +160,8 @@ pub(super) async fn index(
         }).await?;
         return Ok(());
     }
-    let guide = if let Some(client) = summarize {
-        guide(client, &chunks).await
+    let guide = if let Some((settings, client)) = summarize {
+        guide(settings, client, &chunks).await
     } else {
         Guide::default()
     };
@@ -264,7 +264,11 @@ struct Guide {
     questions: Option<Value>,
 }
 
-async fn guide(client: &AiClient, chunks: &[(Option<u32>, String)]) -> Guide {
+async fn guide(
+    settings: &OwnerSettings,
+    client: &AiClient,
+    chunks: &[(Option<u32>, String)],
+) -> Guide {
     let input = summary_input(chunks);
     if client.capabilities().structured_output != StructuredOutput::None {
         let schema = json!({
@@ -275,8 +279,8 @@ async fn guide(client: &AiClient, chunks: &[(Option<u32>, String)]) -> Guide {
                 "questions":{"type":"array","items":{"type":"string"},"description":"3 pertanyaan pemahaman."},
             },
         });
-        match client
-            .generate(&guide_request(&input, GUIDE_PROMPT, Some(schema)))
+        match settings
+            .generate(client, &guide_request(&input, GUIDE_PROMPT, Some(schema)))
             .await
         {
             Ok(answer) => {
@@ -307,8 +311,8 @@ async fn guide(client: &AiClient, chunks: &[(Option<u32>, String)]) -> Guide {
             Err(_) => return Guide::default(),
         }
     }
-    match client
-        .generate(&guide_request(&input, SUMMARY_PROMPT, None))
+    match settings
+        .generate(client, &guide_request(&input, SUMMARY_PROMPT, None))
         .await
     {
         Ok(answer) => plain_guide(&answer.text, answer.truncated),

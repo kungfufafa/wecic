@@ -950,6 +950,72 @@ async fn settings_hide_keys_and_update_consent_when_the_provider_changes(app: Ap
 }
 
 #[laravel::test(app = app)]
+async fn chat_revalidates_a_saved_custom_endpoint_before_sending(app: Application) {
+    use laravel::db::{self, values};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"stop","message":{"content":"Should not be sent"}}]
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    seed_campus("saved-endpoint").await;
+    let owner = "student_saved_endpoint";
+    let owner_key = format!("portal_owner_{}", hash_sanctum_token("saved-endpoint"));
+    laravel::cache::put(&owner_key, owner, 1.hours())
+        .await
+        .unwrap();
+    db::table("notebook_ai_settings")
+        .insert(values! {
+            "owner_hash":owner,"provider":"openai","openai_model":"test-model",
+            "openai_api_key":laravel::crypt::encrypt_string("test-key").unwrap(),
+            "openai_base_url":format!("{}/v1", server.uri()),
+        })
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {"id":1_i64,"owner_hash":owner,"title":"Course"})
+        .await
+        .unwrap();
+    db::table("notebook_sources")
+        .insert(values! {
+            "id":1_i64,"notebook_id":1_i64,"kind":"text","status":"ready","title":"Source",
+        })
+        .await
+        .unwrap();
+    db::table("notebook_chunks").insert(values! {
+        "notebook_id":1_i64,"notebook_source_id":1_i64,"position":0_i64,"content":"Course material.",
+    }).await.unwrap();
+    let session = json!({"campus_session_token":"saved-endpoint","_token":"csrf"});
+    app.post("/api/ai-consent")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .json(json!({"accept":true}))
+        .await
+        .assert_ok();
+    for scheme in ["http", "https"] {
+        db::table("notebook_ai_settings")
+            .filter(db::col("owner_hash").eq(owner))
+            .update(values! {"openai_base_url":format!("{scheme}://{}/v1",server.address())})
+            .await
+            .unwrap();
+        app.post("/api/v1/notebooks/1/messages")
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+            .json(json!({"question":"Explain the course material"}))
+            .await
+            .assert_status(503)
+            .assert_json_path("data.ai_status", "model_misconfigured");
+    }
+    server.verify().await;
+}
+
+#[laravel::test(app = app)]
 async fn expo_bearer_session_can_read_consent(app: Application) {
     use laravel::db::{self, values};
     seed_campus("bearer-campus").await;
