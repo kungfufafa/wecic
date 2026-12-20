@@ -389,17 +389,19 @@ pub(crate) async fn logout(mut request: Request) -> Result<Response> {
     }
     let mut cleared = true;
     if let Some((_, token)) = token(&request) {
+        if let Some(push) = fields
+            .get("push_token")
+            .and_then(Value::as_str)
+            .filter(|push| !push.is_empty())
+            && let Ok(Some(owner)) = super::notifications::owner(&auth, &token).await
+        {
+            let _ = db::table("portal_push_tokens")
+                .filter(col("owner_hash").eq(owner))
+                .filter(col("token").eq(push))
+                .delete()
+                .await;
+        }
         cleared &= auth.sessions.destroy_session(&token).await.is_ok();
-    }
-    if let Some(push) = fields
-        .get("push_token")
-        .and_then(Value::as_str)
-        .filter(|push| !push.is_empty())
-    {
-        let _ = db::table("portal_push_tokens")
-            .filter(col("token").eq(push))
-            .delete()
-            .await;
     }
     if let Some(cookie) = request.extension::<laravel::session::Session>() {
         cookie.invalidate()?;

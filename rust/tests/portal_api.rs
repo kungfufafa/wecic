@@ -328,3 +328,32 @@ async fn push_devices_use_the_expo_contract_and_the_bearer_session(app: Applicat
     }
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn logout_preserves_push_registrations_for_other_accounts(app: Application) -> Result<()> {
+    let info = campus_session(&app, "logout-owner", false).await?;
+    let bearer = mobile_session("logout-owner", info).await?;
+    let own_push = "ExponentPushToken[own_device]";
+    let other_push = "ExponentPushToken[other_device]";
+    app.post("/api/v1/devices/push-token")
+        .header("authorization", &bearer)
+        .json(json!({"token": own_push, "platform": "android"}))
+        .await
+        .assert_ok();
+    let now = laravel::now().timestamp();
+    db::table("portal_push_tokens")
+        .insert(values! {
+            "owner_hash": "student_other_account", "token": other_push, "platform": "android",
+            "created_at": now, "updated_at": now,
+        })
+        .await?;
+
+    app.post("/api/v1/auth/logout")
+        .header("authorization", &bearer)
+        .json(json!({"push_token": other_push}))
+        .await
+        .assert_ok();
+    let tokens = PortalPushToken::query().pluck(PortalPushToken::token).await?;
+    assert_eq!(tokens, [other_push]);
+    Ok(())
+}
