@@ -2,6 +2,19 @@ use super::validation::{alias, filled, get, portal_form_values, route_value};
 use super::{FormErrors, Input, RequestContext, Uploads};
 use serde_json::{Value, json};
 
+pub(super) fn unique<T: Clone + Eq + std::hash::Hash>(values: &[T]) -> Vec<T> {
+    let mut seen = std::collections::HashSet::new();
+    values
+        .iter()
+        .filter(|value| seen.insert(*value))
+        .cloned()
+        .collect()
+}
+
+pub(super) fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
 /// Supply these exceptions to Laravel's global TrimStrings middleware when
 /// wiring the password-change endpoint; middleware runs before FromRequest.
 pub const fn portal_password_trim_exceptions() -> [&'static str; 8] {
@@ -140,7 +153,7 @@ pub(super) fn after_source_upload(
         && get(input, "type").and_then(Value::as_str) == Some("upload")
         && let Some(file) = uploads.get("file")
         && matches!(
-            file.content_type(),
+            super::mime::guess(file),
             Some("application/pdf" | "image/png" | "image/jpeg")
         )
     {

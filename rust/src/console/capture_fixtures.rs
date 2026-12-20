@@ -290,7 +290,7 @@ impl CapturePortalFixturesCommand {
             return Ok(1);
         };
 
-        let context = RecordingContext::from_session(token, &session, &connection);
+        let context = RecordingContext::from_session(token, &session, &connection).await;
         let output_dir = self
             .output
             .as_deref()
