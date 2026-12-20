@@ -78,23 +78,35 @@ impl PhpCampusCache {
             }
         }
     }
+
+    async fn session(&self, token: &str) -> Result<Option<Value>> {
+        if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Ok(None);
+        }
+        let Some(raw) = self.read(token).await? else {
+            return Ok(None);
+        };
+        let mut input = raw.as_str();
+        Ok(super::session::php_value(&mut input, 0)
+            .filter(|source| input.is_empty() && source["token"].as_str() == Some(token)))
+    }
+
+    pub(crate) async fn username(&self, token: &str) -> Result<Option<String>> {
+        Ok(self
+            .session(token)
+            .await?
+            .and_then(|source| source["username"].as_str().map(str::to_owned)))
+    }
 }
 
 pub(super) async fn hydrate(token: &str, session_id: &str) -> Result<()> {
-    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return Ok(());
-    }
     let config = laravel::config();
     let portal = config.section::<PortalConfig>();
     let key = format!("{}{token}", portal.session_prefix);
     if cache::has(&key).await? {
         return Ok(());
     }
-    let Some(raw) = config.section::<PhpCampusCache>().read(token).await? else {
-        return Ok(());
-    };
-    let mut input = raw.as_str();
-    let Some(source) = super::session::php_value(&mut input, 0).filter(|_| input.is_empty()) else {
+    let Some(source) = config.section::<PhpCampusCache>().session(token).await? else {
         return Ok(());
     };
     let now = laravel::now().timestamp();
@@ -107,11 +119,7 @@ pub(super) async fn hydrate(token: &str, session_id: &str) -> Result<()> {
     ) else {
         return Ok(());
     };
-    if expires <= now
-        || username.is_empty()
-        || source["is_active"].as_bool() != Some(true)
-        || source["token"].as_str() != Some(token)
-    {
+    if expires <= now || username.is_empty() || source["is_active"].as_bool() != Some(true) {
         return Ok(());
     }
     let user_info: Map<_, _> = source["user_info"]

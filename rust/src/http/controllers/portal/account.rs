@@ -9,7 +9,9 @@ use serde_json::{Map, Value, json};
 use super::{ENDED_SESSION, NO_SESSION, auth, failure, success, token};
 use crate::config::notebook::NotebookConfig;
 use crate::config::portal::PortalConfig;
-use crate::http::middleware::{MobileSessionCache, StartPortalSession, php_session};
+use crate::http::middleware::{
+    MobileSessionCache, PhpCampusCache, StartPortalSession, php_session,
+};
 use crate::models::{
     Notebook, PortalArchiveVersion, PortalMobileSession, PortalOutboxItem, PortalPushToken,
 };
@@ -102,23 +104,29 @@ pub(crate) async fn destroy(mut request: Request) -> Result<Response> {
             web_ids.insert(mobile.session_id);
             continue;
         }
-        let payload = match MobileSessionCache
+        let (payload, from_php) = match MobileSessionCache
             .read(&mobile.session_id, lifetime)
             .await?
         {
-            Some(payload) => serde_json::from_str::<Map<String, Value>>(&payload).ok(),
-            None => php_session(&mobile.session_id, lifetime).await?,
+            Some(payload) => (
+                serde_json::from_str::<Map<String, Value>>(&payload).ok(),
+                false,
+            ),
+            None => (php_session(&mobile.session_id, lifetime).await?, true),
         };
-        if let Some(token) = payload
+        let Some(token) = payload
             .as_ref()
             .and_then(|value| value.get("campus_session_token"))
             .and_then(Value::as_str)
-            && auth
-                .sessions
-                .get_session(token)
-                .await?
-                .is_some_and(|campus| offline.owner_for_username(&campus.username) == owner)
-        {
+        else {
+            continue;
+        };
+        let username = match auth.sessions.get_session(token).await? {
+            Some(campus) => Some(campus.username),
+            None if from_php => config.section::<PhpCampusCache>().username(token).await?,
+            None => None,
+        };
+        if username.is_some_and(|username| offline.owner_for_username(&username) == owner) {
             mobile_ids.insert(mobile.id);
             web_ids.insert(mobile.session_id.clone());
             sessions.insert(token.into(), mobile.session_id);

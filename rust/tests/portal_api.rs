@@ -120,10 +120,8 @@ async fn mobile_token() -> Result<(String, String)> {
     Ok((session_id, format!("Bearer {token_id}|{plain}")))
 }
 
-#[laravel::test(app = app)]
-async fn php_expo_session_payload_is_accepted_on_both_api_versions(app: Application) -> Result<()> {
+async fn php_expo_session(token: &str) -> Result<String> {
     let (id, bearer) = mobile_token().await?;
-    let token = "P".repeat(64);
     let payload = STANDARD.encode(format!(r#"a:2:{{s:20:"campus_session_token";s:64:"{token}";s:16:"campus_user_info";a:1:{{s:4:"name";s:15:"Example Student";}}}}"#));
     db::table("sessions")
         .insert(values! {
@@ -152,6 +150,13 @@ async fn php_expo_session_payload_is_accepted_on_both_api_versions(app: Applicat
             "key": stale, "value": value, "expiration": now.as_second() + 3600,
         })
         .await?;
+    Ok(bearer)
+}
+
+#[laravel::test(app = app)]
+async fn php_expo_session_payload_is_accepted_on_both_api_versions(app: Application) -> Result<()> {
+    let token = "P".repeat(64);
+    let bearer = php_expo_session(&token).await?;
     let rust_prefix = &app.config().section::<PortalConfig>().session_prefix;
     for prefix in ["/api", "/api/v1"] {
         cache::forget(&format!("{rust_prefix}{token}")).await?;
@@ -163,6 +168,26 @@ async fn php_expo_session_payload_is_accepted_on_both_api_versions(app: Applicat
             .assert_json_path("data.user_info.name", "Example Student")
             .assert_json_path("data.offline", true);
     }
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn account_deletion_revokes_php_expo_session_before_its_first_rust_request(
+    app: Application,
+) -> Result<()> {
+    let info = campus_session(&app, "delete-php-account", true).await?;
+    let current = mobile_session("delete-php-account", info).await?;
+    let other = php_expo_session(&"P".repeat(64)).await?;
+    app.delete("/api/v1/account")
+        .header("authorization", &current)
+        .json(json!({"confirm": true}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.mobile_sessions", 2);
+    app.get("/api/auth/session")
+        .header("authorization", &other)
+        .await
+        .assert_status(401);
     Ok(())
 }
 
