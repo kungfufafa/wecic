@@ -1,3 +1,4 @@
+pub(crate) mod assistant;
 pub(crate) mod auth;
 pub(crate) mod consent;
 pub(crate) mod courses;
@@ -18,6 +19,16 @@ const STUDIO_KINDS: [&str; 8] = [
     "quiz",
     "flashcards",
     "mind_map",
+];
+const STUDIO_LABELS: [&str; 8] = [
+    "Ringkasan",
+    "Panduan belajar",
+    "Kerangka tugas",
+    "Tanya jawab (FAQ)",
+    "Glosarium",
+    "Kuis",
+    "Flashcard",
+    "Peta konsep",
 ];
 
 use laravel::http::{Json, Request, Response};

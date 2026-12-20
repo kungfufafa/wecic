@@ -11,9 +11,9 @@ use crate::models::{Notebook, NotebookMessage, NotebookSource, PortalArchivedFil
 use crate::notebook::ai::ConfigurationProblem;
 
 use super::{
-    STUDIO_KINDS, auth::owner, consent::Processors, courses, finish, ingestion, input, integer,
-    invalid, iso, library, messages, owned_notebook, review, route_id, settings::OwnerSettings,
-    sources, status,
+    STUDIO_KINDS, STUDIO_LABELS, auth::owner, consent::Processors, courses, finish, ingestion,
+    input, integer, invalid, iso, library, messages, owned_notebook, review, route_id,
+    settings::OwnerSettings, sources, status,
 };
 
 const TABLE: &str = "notebooks";
@@ -128,7 +128,7 @@ pub(super) async fn ai_metadata(owner: &str) -> Result<Value> {
         "ai_provider":{"driver":driver.map(|driver| driver.provider().name()),"label":processors.label,
             "free_tier":processors.free_tier,"consent_key":processors.key,"processors":processors.processors},
         "ai_consent":processors.state(owner).await?,
-        "studio_kinds":STUDIO_KINDS,
+        "studio_kinds":STUDIO_KINDS.into_iter().zip(STUDIO_LABELS).collect::<std::collections::BTreeMap<_,_>>(),
     }))
 }
 

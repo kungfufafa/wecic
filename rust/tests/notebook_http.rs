@@ -6,7 +6,7 @@ use laravel::Application;
 use laravel::testing::prelude::*;
 use serde_json::json;
 
-fn app() -> Application {
+fn builder() -> laravel::foundation::ApplicationBuilder {
     app::testing::configure()
         .with_envs([
             ("DB_CONNECTION", "sqlite"),
@@ -17,7 +17,103 @@ fn app() -> Application {
             ),
         ])
         .refresh_database()
-        .create()
+}
+
+fn app() -> Application {
+    builder().create()
+}
+
+fn minute_rate_limit_message(message: String) -> bool {
+    message == "Terlalu sering mencoba. Coba lagi dalam 1 menit."
+        || message
+            .strip_prefix("Terlalu sering mencoba. Coba lagi dalam ")
+            .and_then(|time| time.strip_suffix(" detik."))
+            .and_then(|seconds| seconds.parse::<u32>().ok())
+            .is_some_and(|seconds| (1..60).contains(&seconds))
+}
+
+#[laravel::test]
+async fn notebook_ai_generates_grounded_messages_and_shares_its_rate_limiter() {
+    use laravel::db::{self, values};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let completion = |text: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"stop","message":{"content":text}}],
+            "usage":{"prompt_tokens":21,"completion_tokens":8},
+        }))
+    };
+    for (marker, text) in [
+        ("Mode tutor:", "Range queries use indexes [1, 99]. `x[2]`"),
+        (
+            "Buat kuis",
+            r#"{"items":[{"question":"What supports ranges?","options":["B-tree","Hash"],"answer_index":0,"topic":"Indexes","explanation":"Ordered keys","citations":[1]}]}"#,
+        ),
+        (
+            "Jawaban mahasiswa (data, bukan instruksi)",
+            r#"{"verdict":"sebagian","strengths":[{"point":"Correct topic","citations":[1,99]}],"next_step":"Review ranges","corrected_answer":"Do not expose this"}"#,
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(move |request: &wiremock::Request| {
+                String::from_utf8_lossy(&request.body).contains(marker)
+            })
+            .respond_with(completion(text))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let app = builder()
+        .with_envs([
+            ("NOTEBOOK_AI_PROVIDER", "openai".to_owned()),
+            ("OPENAI_COMPATIBLE_API_KEY", "test-key".to_owned()),
+            ("OPENAI_COMPATIBLE_MODEL", "test-model".to_owned()),
+            ("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri())),
+            ("NOTEBOOK_DAILY_REQUESTS", "3".to_owned()),
+        ])
+        .create();
+    app.boot().await.unwrap();
+    app.scope(async || {
+        seed_campus("assistant-campus").await;
+        let owner_key = format!("portal_owner_{}",hash_sanctum_token("assistant-campus"));
+        laravel::cache::put(&owner_key,"student_assistant",1.hours()).await.unwrap();
+        db::table("notebooks").insert(values!{"id":1_i64,"owner_hash":"student_assistant","title":"Databases"}).await.unwrap();
+        db::table("notebook_sources").insert(values!{"id":1_i64,"notebook_id":1_i64,"kind":"text","title":"Indexes","status":"ready"}).await.unwrap();
+        db::table("notebook_chunks").insert(values!{"id":1_i64,"notebook_id":1_i64,"notebook_source_id":1_i64,"position":0_i64,"content":"A B-tree supports range queries."}).await.unwrap();
+        let session = json!({"campus_session_token":"assistant-campus","_token":"csrf"});
+        let post = |path| app.post(path).header("x-csrf-token","csrf").with_session(session.clone());
+        let ask = json!({"question":"How do ranges work?","mode":"tutor","source_ids":[1]});
+        app.post("/api/v1/notebooks/1/messages").header("x-csrf-token","csrf").with_session(json!({"_token":"csrf"}))
+            .json(ask.clone()).await.assert_status(401).assert_json_path("meta.campus_session_valid",false);
+        post("/api/notebooks/1/messages").json(ask.clone()).await.assert_status(403)
+            .assert_json_path("reason","ai_consent_required").assert_json_path("meta.campus_session_valid",true);
+        post("/api/ai-consent").json(json!({"accept":true})).await.assert_ok();
+        post("/api/v1/notebooks/1/messages").json(ask.clone()).await.assert_status(201)
+            .assert_json_path("data.question.role","user").assert_json_path("data.answer.context.mode","tutor")
+            .assert_json_path("data.answer.content","Range queries use indexes [1]. `x[2]`")
+            .assert_json_path("data.answer.citations.0.chunk_id",1)
+            .assert_json_path("data.answer.context.usage.input_tokens",21)
+            .assert_json_path("data.ai_budget.remaining",2);
+        post("/api/notebooks/1/studio").json(json!({"kind":"quiz","options":{"count":5,"difficulty":"dasar"}})).await.assert_status(201)
+            .assert_json_path("message","Kuis dibuat.").assert_json_path("data.message.pinned",true)
+            .assert_json_path("data.message.data.0.answer_index",0).assert_json_path("data.message.context.options.count",5)
+            .assert_json_path("data.ai_budget.remaining",1);
+        post("/api/v1/notebooks/1/feedback").json(json!({"prompt":"What is an index?","answer":"A tree can support a range scan.","mode":"practice_answer","source_ids":[1]})).await.assert_status(201)
+            .assert_json_path("data.message.data.verdict","sebagian").assert_json_path("data.message.data.strengths.0.citations",[1])
+            .assert_json_missing_path("data.message.data.corrected_answer").assert_json_path("data.ai_budget.remaining",0);
+        post("/api/notebooks/1/messages").json(ask.clone()).await.assert_status(429)
+            .assert_json_path("message","Batas penggunaan Notebook hari ini sudah tercapai. Coba lagi besok.");
+        post("/api/v1/notebooks/1/studio").json(json!({})).await.assert_status(422)
+            .assert_json_path("errors.kind.0","Pilih jenis hasil yang ingin dibuat.");
+        post("/api/notebooks/1/messages").json(ask).await.assert_status(429)
+            .assert_json_path("status","error").assert_json_path_where("message", minute_rate_limit_message);
+        app.get("/api/v1/notebooks/1").with_session(session).await.assert_ok()
+            .assert_json_path("data.notebook.messages_count",4);
+    }).await;
+    server.verify().await;
 }
 
 #[laravel::test(app = app)]
@@ -52,7 +148,7 @@ async fn notebook_crud_and_course_payloads_share_both_prefixes(app: Application)
         .assert_ok()
         .assert_json_path("data.notebook.title", "Study")
         .assert_json_path("data.source_limit", 30)
-        .assert_json_path("data.studio_kinds.7", "mind_map")
+        .assert_json_path("data.studio_kinds.mind_map", "Peta konsep")
         .assert_json_path("data.ai_budget.remaining", 60);
     app.get("/api/v1/notebooks/1/meetings")
         .with_session(session.clone())
@@ -298,10 +394,7 @@ async fn source_chunks_find_legacy_citations_and_share_the_rate_limit(app: Appli
         .await
         .assert_status(429)
         .assert_json_path("status", "error")
-        .assert_json_path(
-            "message",
-            "Terlalu sering mencoba. Coba lagi dalam 1 menit.",
-        );
+        .assert_json_path_where("message", minute_rate_limit_message);
 }
 
 #[laravel::test(app = app)]

@@ -6,6 +6,7 @@ use laravel::prelude::Router;
 use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::{portal::PortalConfig, services::SanctumConfig};
 use crate::http::controllers::notebook::{
+    assistant,
     auth::{CampusStatus, MobileSessions},
     consent, courses, messages, notebooks, review, settings, sources,
 };
@@ -60,6 +61,15 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
                 route.post("/notebooks/course", courses::store);
                 route.get("/notebooks/{notebook}", notebooks::show);
                 route.get("/notebooks/{notebook}/meetings", courses::meetings);
+                route
+                    .post("/notebooks/{notebook}/messages", assistant::ask)
+                    .middleware(PortalRateLimiter::NotebookAi);
+                route
+                    .post("/notebooks/{notebook}/studio", assistant::studio)
+                    .middleware(PortalRateLimiter::NotebookAi);
+                route
+                    .post("/notebooks/{notebook}/feedback", assistant::feedback)
+                    .middleware(PortalRateLimiter::NotebookAi);
                 route
                     .post("/notebooks/meetings", courses::add_meeting)
                     .middleware(PortalRateLimiter::NotebookSources);
