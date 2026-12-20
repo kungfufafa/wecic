@@ -73,6 +73,22 @@ impl SipandaiSubmissionService {
         }
     }
 
+    pub(super) fn upload_window(&self) -> Duration {
+        self.client
+            .request_chain_timeout(true, Some(self.upload_timeout))
+            .saturating_add(
+                self.client
+                    .request_chain_timeout(false, None)
+                    .saturating_mul(2),
+            )
+    }
+
+    pub(super) fn attendance_window(&self) -> Duration {
+        self.client
+            .request_chain_timeout(true, None)
+            .saturating_mul(2)
+    }
+
     async fn connection(&self, token: &str) -> Result<PortalConnection, PortalError> {
         self.sessions
             .connection(token)

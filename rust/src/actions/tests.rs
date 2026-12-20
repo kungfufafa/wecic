@@ -2,7 +2,7 @@ use super::*;
 use crate::config::portal::PortalConfig;
 use crate::portal::{PortalClient, PortalError, PortalSessionManager};
 use jiff::Timestamp;
-use laravel::{Application, config::Env, storage};
+use laravel::{Application, cache, config::Env, storage};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -577,6 +577,92 @@ async fn outbox_recovers_abandoned_attendance_but_never_replays_abandoned_upload
         (&settled[1].id, &settled[1].status),
         (&attendance.id, &OutboxStatus::Sent)
     );
+}
+
+#[laravel::test(app = app)]
+async fn outbox_flush_keeps_ownership_while_upload_follows_redirect(_app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let server = MockServer::start().await;
+    let (service, token) = signed_in(&server).await;
+    let outbox = PortalOutbox::new(&config(&server));
+    let target = UploadTarget::Assignment(ASSIGNMENT);
+    outbox
+        .queue("student", upload(), CredentialBinding::Legacy, None, None)
+        .await
+        .unwrap();
+    outbox
+        .confirm_for_credential("student", None)
+        .await
+        .unwrap();
+    Mock::given(method("POST"))
+        .and(query_param("act", "sent"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/portal/result"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let arrival = arrived.clone();
+    Mock::given(method("GET"))
+        .and(path("/portal/result"))
+        .respond_with(move |_: &wiremock::Request| {
+            arrival.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(100))
+                .set_body_string("Upload berhasil")
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(query_param("act", "send"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "<a href='/portal/files/tugasmhs/13-4-student-answer.pdf'>Jawaban</a>",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let first = Box::pin(outbox.flush(&service, "student", &token, None));
+    let contender = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), arrived.notified())
+            .await
+            .unwrap();
+        let locks = PortalUploadLocks::new(180);
+        let id = locks
+            .running_operation_id("student", target)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut operation = PortalOperationTracker.get(&id).await.unwrap().unwrap();
+        operation.updated_at = Timestamp::MIN;
+        cache::put(
+            &format!("portal_operation_{id}"),
+            operation,
+            jiff::SignedDuration::from_secs(3600),
+        )
+        .await
+        .unwrap();
+        assert!(
+            locks
+                .acquire("student", target, "contender")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            outbox
+                .flush(&service, "student", &token, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            outbox.items("student").await.unwrap()[0].status,
+            OutboxStatus::Sending
+        );
+    };
+    let (result, ()) = tokio::join!(first, Box::pin(contender));
+    assert_eq!(result.unwrap()[0].status, OutboxStatus::Sent);
 }
 
 #[laravel::test(app = app)]

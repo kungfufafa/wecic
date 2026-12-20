@@ -71,6 +71,17 @@ impl PortalClient {
         &self.guard
     }
 
+    pub(crate) fn request_chain_timeout(
+        &self,
+        starts_with_write: bool,
+        timeout: Option<Duration>,
+    ) -> Duration {
+        let requests = REDIRECT_LIMIT as u32 + 1 + u32::from(starts_with_write);
+        timeout
+            .unwrap_or_else(|| Duration::from_secs(self.config.request_timeout))
+            .saturating_mul(requests)
+    }
+
     pub fn endpoint(&self, name: &str) -> Result<(Method, Url), PortalError> {
         let endpoint = self
             .config

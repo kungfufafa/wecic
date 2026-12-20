@@ -170,12 +170,15 @@ pub struct UploadLease {
     key: String,
     owner: String,
     pub operation_id: String,
+    #[serde(default)]
+    hold_until_release: bool,
 }
 
 #[derive(Clone, Copy)]
 pub struct PortalUploadLocks {
     stale_after: SignedDuration,
     lease_duration: SignedDuration,
+    hold_until_release: bool,
 }
 
 impl PortalUploadLocks {
@@ -186,11 +189,19 @@ impl PortalUploadLocks {
         Self {
             stale_after: SignedDuration::from_secs(limit),
             lease_duration: SignedDuration::from_secs(600.max(limit.saturating_add(60))),
+            hold_until_release: false,
         }
     }
 
-    pub(super) fn work_budget(self) -> Duration {
-        self.stale_after.unsigned_abs() - Duration::from_secs(15)
+    pub(super) fn covering(self, window: Duration) -> Self {
+        let mut locks = Self::new(
+            self.stale_after
+                .unsigned_abs()
+                .as_secs()
+                .max(window.as_secs().saturating_add(60)),
+        );
+        locks.hold_until_release = true;
+        locks
     }
 
     pub async fn acquire(
@@ -205,6 +216,9 @@ impl PortalUploadLocks {
             let Some(current) = self.current(&key).await? else {
                 return Ok(None);
             };
+            if current.hold_until_release {
+                return Ok(None);
+            }
             let Some(snapshot) = PortalOperationTracker.get(&current.operation_id).await? else {
                 return Ok(None);
             };
@@ -221,6 +235,7 @@ impl PortalUploadLocks {
             key,
             owner: lock.owner().into(),
             operation_id: operation_id.into(),
+            hold_until_release: self.hold_until_release,
         };
         if cache::put(
             &format!("{}:operation", lease.key),
