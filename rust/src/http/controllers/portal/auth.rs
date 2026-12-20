@@ -53,7 +53,7 @@ impl Auth {
         )
     }
 
-    async fn offline_owner(&self, token: &str) -> Result<Option<String>> {
+    pub(super) async fn offline_owner(&self, token: &str) -> Result<Option<String>> {
         self.offline()
             .offline_session_owner(token)
             .await

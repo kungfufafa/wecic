@@ -28,6 +28,24 @@ fn app() -> Application {
 }
 
 #[laravel::test(app = app)]
+async fn offline_notification_inbox_uses_the_archive_owner(app: Application) {
+    let (_, owner, token) = offline_account().await;
+    create!(crate::models::PortalNotification {
+        owner_hash: owner,
+        dedupe_key: "my-fixture-notification",
+        r#type: "grade",
+        title: "My notification",
+    })
+    .await
+    .unwrap();
+    app.get("/api/notifications")
+        .with_session(json!({"campus_session_token":token}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.items.0.title", "My notification");
+}
+
+#[laravel::test(app = app)]
 async fn reviewer_login_does_not_record_offline_credentials(app: Application) {
     let sign_in = app
         .post("/api/v1/auth/token")
