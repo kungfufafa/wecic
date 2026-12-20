@@ -78,6 +78,37 @@ async fn semester_t_credits_count_once_and_only_towards_credit_progress(_app: Ap
     assert_eq!(credit_progress(None, 119, 3, 144), (122, 22));
 }
 
+#[laravel::test(app = app)]
+async fn exam_fallback_never_grants_upload_or_uses_an_ambiguous_class(_app: Application) {
+    use super::builder::apply_exam_fallback;
+    let class = |id, code, name| {
+        json!({"course_info": {"code": code, "name": name},
+        "join_link": {"params": {"id": id, "course_id": id, "dosen_id": 9}},
+        "schedule": {"day": "Senin", "formatted_time": "09:00"}})
+    };
+    let classes = [
+        class(1, "SI043020", "Machine Learning"),
+        class(2, "SI043021", "Machine Learning"),
+    ];
+    let fallback = apply_exam_fallback(Vec::new(), &classes);
+    assert_eq!(fallback[0]["schedule"], "Senin 09:00");
+    assert_eq!(fallback[0]["can_upload"], false);
+    let merged = apply_exam_fallback(
+        vec![
+            json!({"id": null, "course_name": "SI043020Machine Learning", "can_upload": true}),
+            json!({"id": null, "course_name": "Machine Learning"}),
+            json!({"id": 99, "course_code": "SI043021", "can_upload": true}),
+        ],
+        &classes,
+    );
+    assert_eq!(merged[0]["id"], 1);
+    assert_eq!(merged[0]["can_upload"], false);
+    assert_eq!(merged[0]["source"], "exam_list_with_class_id");
+    assert!(merged[1]["id"].is_null());
+    assert_eq!(merged[2]["id"], 99);
+    assert_eq!(merged[2]["can_upload"], true);
+}
+
 #[derive(Default)]
 struct Builder {
     calls: AtomicUsize,

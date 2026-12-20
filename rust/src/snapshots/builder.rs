@@ -736,11 +736,126 @@ impl Pages<'_> {
     }
 
     async fn exams(&mut self) -> Result<Value> {
-        let html = self.page("exam_list").await?;
-        Ok(
-            json!({"exams": parse_exams(&html), "source": "exam_page", "generated_at": laravel::now().timestamp()}),
-        )
+        let (mut exams, failure) = match self.page("exam_list").await {
+            Ok(html) => (parse_exams(&html), None),
+            Err(error @ SnapshotError::Portal(PortalError::SessionExpired)) => return Err(error),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        if exams.is_empty()
+            || exams
+                .iter()
+                .any(|exam| exam["id"].as_i64().unwrap_or_default() == 0)
+        {
+            if let Ok(classes) = self.lms().await {
+                exams = apply_exam_fallback(exams, entries(&classes["classes"]));
+            }
+        }
+        let source = if let Some(failure) = failure {
+            if exams.is_empty() {
+                return Err(failure);
+            }
+            "class_schedule_fallback"
+        } else {
+            "exam_page"
+        };
+        Ok(json!({"exams": exams, "source": source, "generated_at": laravel::now().timestamp()}))
     }
+}
+
+pub(super) fn apply_exam_fallback(mut exams: Vec<Value>, classes: &[Value]) -> Vec<Value> {
+    let class_exams: Vec<_> = classes.iter().filter_map(|class| {
+        let params = &class["join_link"]["params"];
+        let id = ["course_id", "id"].iter().find_map(|key| scalar(&params[key])?.parse::<i64>().ok())?;
+        let name = class["course_info"]["name"].as_str().filter(|name| !name.is_empty())?;
+        let schedule = &class["schedule"];
+        let day = schedule["day"].as_str().unwrap_or_default().trim();
+        let time = ["formatted_time", "time_range", "time"].iter().find_map(|key| schedule[key].as_str()).unwrap_or_default().trim();
+        Some(json!({"id": id, "course_code": class["course_info"]["code"].as_str().unwrap_or_default(),
+            "course_name": name, "schedule": format!("{day} {time}").trim(), "status": "Terjadwal",
+            "upload_url": null, "can_upload": false, "source": "class_schedule",
+            "class_reference": {"id": params["id"], "course_id": id, "dosen_id": params["dosen_id"]}}))
+    }).collect();
+    if exams.is_empty() {
+        return class_exams;
+    }
+    let pattern = regex::Regex::new(r"\b([A-Z]{1,4}\d{4,})\s*(.*)$").expect("static pattern");
+    let keys = |exam: &Value| {
+        let code = exam["course_code"].as_str().unwrap_or_default();
+        let name = exam["course_name"].as_str().unwrap_or_default();
+        let parsed = [code, name]
+            .iter()
+            .find_map(|value| pattern.captures(value));
+        let name_parts = pattern.captures(name);
+        let normalize_code = |code: &str| {
+            code.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect::<String>()
+                .to_ascii_lowercase()
+        };
+        let code = normalize_code(
+            parsed
+                .as_ref()
+                .map_or(code, |parts| parts.get(1).unwrap().as_str()),
+        );
+        let name_text = parsed
+            .as_ref()
+            .and_then(|parts| parts.get(2))
+            .filter(|part| !part.as_str().trim().is_empty())
+            .or_else(|| {
+                name_parts
+                    .as_ref()
+                    .and_then(|parts| parts.get(2))
+                    .filter(|part| !part.as_str().trim().is_empty())
+            })
+            .map_or(name, |part| part.as_str());
+        let name_key = name_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let mut keys = Vec::new();
+        if !code.is_empty() {
+            keys.push(format!("code:{code}"));
+        }
+        if !name_key.is_empty() {
+            keys.push(format!("name:{name_key}"));
+        }
+        if let Some(parts) = name_parts {
+            keys.push(format!(
+                "code:{}",
+                normalize_code(parts.get(1).unwrap().as_str())
+            ));
+        }
+        keys
+    };
+    let mut by_key = std::collections::HashMap::new();
+    for class in &class_exams {
+        for key in keys(class) {
+            by_key
+                .entry(key)
+                .and_modify(|candidate: &mut Option<&Value>| {
+                    if candidate.is_some_and(|previous| previous["id"] != class["id"]) {
+                        *candidate = None;
+                    }
+                })
+                .or_insert(Some(class));
+        }
+    }
+    for exam in &mut exams {
+        if exam["id"].as_i64().unwrap_or_default() == 0
+            && let Some(class) = keys(exam)
+                .iter()
+                .find_map(|key| by_key.get(key).copied().flatten())
+        {
+            exam["id"] = class["id"].clone();
+            exam["can_upload"] = json!(false);
+            if exam["source"].is_null() {
+                exam["source"] = json!("exam_list_with_class_id");
+            }
+            exam["class_reference"] = class["class_reference"].clone();
+        }
+    }
+    exams
 }
 
 pub(super) fn conversion_ids(advising: &Value) -> Vec<i64> {
