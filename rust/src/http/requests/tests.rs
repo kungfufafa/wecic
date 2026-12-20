@@ -953,6 +953,28 @@ async fn notebook_mimes_use_content_and_first_symfony_extension(app: Application
             true,
         ),
         (
+            "word.bin",
+            zip_fixture(&[
+                "[Content_Types].xml",
+                "_rels/.rels",
+                "docProps/core.xml",
+                "docProps/app.xml",
+                "word/document.xml",
+            ]),
+            true,
+        ),
+        (
+            "slides.bin",
+            zip_fixture(&[
+                "[Content_Types].xml",
+                "_rels/.rels",
+                "docProps/core.xml",
+                "docProps/app.xml",
+                "ppt/presentation.xml",
+            ]),
+            true,
+        ),
+        (
             "word.docx",
             zip_fixture(&["[Content_Types].xml", "word/document.xml"]),
             false,

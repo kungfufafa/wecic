@@ -78,37 +78,55 @@ pub(super) fn guess(file: &UploadedFile) -> Option<&str> {
 
 fn zip_mime<'a>(bytes: &[u8], detected: Option<&'a str>) -> Option<&'a str> {
     const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
-    let mut entry = bytes;
-    // PHP 8.4 fileinfo checks the first entry, or the third after [Content_Types].xml.
-    for index in 0..3 {
-        let length = u16::from_le_bytes(entry.get(26..28)?.try_into().ok()?) as usize;
-        let name = entry.get(30..30 + length)?;
-        if index != 1 {
-            if name.starts_with(b"word/") {
-                return Some(
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                );
-            }
-            if name.starts_with(b"ppt/") {
-                return Some(
-                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                );
-            }
-            if name.starts_with(b"xl/") || name.starts_with(b"visio/") {
-                return None;
-            }
-        }
-        if index == 2 || (index == 0 && name != b"[Content_Types].xml") {
-            break;
-        }
-        let Some(next) = entry[30..]
+    let find_header = |start| {
+        bytes
+            .get(start..)?
             .windows(4)
-            .take(10_000)
+            .take(6000)
             .position(|window| window == LOCAL_HEADER)
-        else {
-            break;
+            .map(|pos| start + pos)
+    };
+    let entry_name = |offset: usize| {
+        let header = bytes.get(offset..)?;
+        let length = u16::from_le_bytes(header.get(26..28)?.try_into().ok()?) as usize;
+        header.get(30..30 + length)
+    };
+    let mut entry = Some(0);
+    for index in 0..4 {
+        let Some(offset) = entry else { break };
+        let name = entry_name(offset)?;
+        if name.starts_with(b"word/") {
+            return Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        }
+        if name.starts_with(b"ppt/") {
+            return Some(
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            );
+        }
+        if name.starts_with(b"xl/") || name.starts_with(b"visio/") {
+            return None;
+        }
+        // libmagic skips the second header and retries twice from 26 bytes into the filename.
+        entry = if index == 0 {
+            if ![
+                b"[Content_Types].xml".as_slice(),
+                b"_rels/.rels",
+                b"docProps",
+                b"customXml",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            {
+                break;
+            }
+            let compressed_size = u32::from_le_bytes(bytes.get(18..22)?.try_into().ok()?) as usize;
+            compressed_size
+                .checked_add(49)
+                .and_then(find_header)
+                .and_then(|second| find_header(second + 30))
+        } else {
+            find_header(offset + 56)
         };
-        entry = &entry[30 + next..];
     }
     if bytes.get(4..6) == Some(b"\0\0") {
         return None;
