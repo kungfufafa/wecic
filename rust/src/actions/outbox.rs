@@ -440,6 +440,19 @@ impl PortalOutbox {
                     .await?,
             ));
         };
+        let superseded_ids: Vec<_> = match self.read(context.owner).await {
+            Ok(entries) => entries
+                .into_iter()
+                .filter_map(|(id, entry)| pending_upload(&entry, target).then_some(id))
+                .collect(),
+            Err(error) => {
+                let _ = PortalOperationTracker
+                    .progress(&lease.operation_id, OperationStage::Failed.update())
+                    .await;
+                self.uploads.release(&lease).await?;
+                return Err(error);
+            }
+        };
         let result = self
             .run_upload(
                 service,
@@ -453,18 +466,27 @@ impl PortalOutbox {
         let superseded = match result {
             Ok(UploadOutcome::Uploaded) => {
                 self.mutate(context.owner, |entries| {
-                    entries.retain(|_, entry| !pending_upload(entry, target));
+                    for id in &superseded_ids {
+                        if entries
+                            .get(id)
+                            .is_some_and(|entry| entry.item.status.pending())
+                        {
+                            entries.remove(id);
+                        }
+                    }
                 })
                 .await
             }
             Ok(UploadOutcome::Unverified) => {
                 self.mutate(context.owner, |entries| {
                     let now = Timestamp::now();
-                    for entry in entries
-                        .values_mut()
-                        .filter(|entry| pending_upload(entry, target))
-                    {
-                        entry.settle(OutboxStatus::Unverified, Some(UNCERTAIN), now);
+                    for id in &superseded_ids {
+                        if let Some(entry) = entries
+                            .get_mut(id)
+                            .filter(|entry| entry.item.status.pending())
+                        {
+                            entry.settle(OutboxStatus::Unverified, Some(UNCERTAIN), now);
+                        }
                     }
                 })
                 .await

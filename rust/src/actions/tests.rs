@@ -666,6 +666,110 @@ async fn outbox_flush_keeps_ownership_while_upload_follows_redirect(_app: Applic
 }
 
 #[laravel::test(app = app)]
+async fn online_upload_does_not_settle_an_attachment_queued_during_the_write(_app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    for (response, expected) in [
+        ("Upload berhasil", UploadOutcome::Uploaded),
+        (
+            "<title>500 Internal Server Error</title>",
+            UploadOutcome::Unverified,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let (service, token) = signed_in(&server).await;
+        let outbox = PortalOutbox::new(&config(&server));
+        let owner = server.uri();
+        let old = outbox
+            .queue(&owner, upload(), CredentialBinding::Legacy, None, None)
+            .await
+            .unwrap();
+        let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+        let arrival = arrived.clone();
+        Mock::given(method("POST"))
+            .and(query_param("act", "sent"))
+            .respond_with(move |_: &wiremock::Request| {
+                arrival.notify_one();
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(250))
+                    .set_body_string(response)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("act", "send"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                if expected == UploadOutcome::Uploaded {
+                    "<a href='/portal/files/tugasmhs/13-4-student-answer.pdf'>Jawaban</a>"
+                } else {
+                    FORM
+                },
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let target = UploadTarget::Assignment(ASSIGNMENT);
+        let first = outbox.upload_now(
+            &service,
+            UploadContext {
+                owner: &owner,
+                token: &token,
+                session_id: None,
+            },
+            target,
+            attachment(),
+            Fields::new(),
+        );
+        let queue_new = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), arrived.notified())
+                .await
+                .unwrap();
+            assert!(
+                PortalUploadLocks::new(180)
+                    .running_operation_id(&owner, target)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            outbox
+                .queue(
+                    &owner,
+                    OutboxAction::Upload {
+                        target,
+                        attachment: Attachment {
+                            filename: "new.pdf".into(),
+                            bytes: b"%PDF-newer".to_vec(),
+                            ..attachment()
+                        },
+                        fields: Fields::new(),
+                    },
+                    CredentialBinding::Legacy,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+        };
+        let (result, new) = tokio::join!(Box::pin(first), Box::pin(queue_new));
+        assert!(
+            matches!(result.unwrap(), OnlineUpload::Finished { result: Ok(outcome), .. } if outcome == expected)
+        );
+        let items = outbox.items(&owner).await.unwrap();
+        let current = items.iter().find(|item| item.id == new.id).unwrap();
+        assert_eq!(current.file_name.as_deref(), Some("new.pdf"));
+        assert_eq!(current.status, OutboxStatus::Queued);
+        assert_eq!(
+            items
+                .iter()
+                .find(|item| item.id == old.id)
+                .map(|item| &item.status),
+            (expected == UploadOutcome::Unverified).then_some(&OutboxStatus::Unverified),
+        );
+    }
+}
+
+#[laravel::test(app = app)]
 async fn successful_online_upload_supersedes_the_queued_copy_and_tracks_completion(
     _app: Application,
 ) {
