@@ -450,6 +450,8 @@ enum Submission {
     Deferred,
 }
 
+const ASSIGNMENT_TARGET_UNAVAILABLE: &str = "Target unggahan tugas tidak dapat dipastikan.";
+
 async fn submit_item(
     item: &PortalOutboxItem,
     token: &str,
@@ -532,9 +534,7 @@ async fn submit_item(
     let target = match item.action.as_str() {
         PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD => {
             let Some(course_id) = id("courses_id") else {
-                return Ok(Submission::Invalid(
-                    "Target unggahan tugas tidak dapat dipastikan.",
-                ));
+                return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE));
             };
             let target =
                 if let (Some(discussion_id), Some(meeting_number)) = (id("id"), id("pertemuan")) {
@@ -550,13 +550,24 @@ async fn submit_item(
                         .await
                     {
                         Ok(Some(target)) => target,
-                        Ok(None) => return Ok(Submission::Deferred),
-                        Err(error) => return Ok(target_lookup_error(error)),
+                        Ok(None) => return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE)),
+                        Err(error) => {
+                            let result = target_lookup_error(error);
+                            return Ok(
+                                if matches!(result, Submission::Deferred)
+                                    && item.deadline_at.is_none()
+                                    && item.attempts
+                                        >= i64::from(FlushPortalOutboxJob::MAX_ATTEMPTS) - 1
+                                {
+                                    Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE)
+                                } else {
+                                    result
+                                },
+                            );
+                        }
                     }
                 } else {
-                    return Ok(Submission::Invalid(
-                        "Target unggahan tugas tidak dapat dipastikan.",
-                    ));
+                    return Ok(Submission::Invalid(ASSIGNMENT_TARGET_UNAVAILABLE));
                 };
             UploadTarget::Assignment(target)
         }
@@ -1012,6 +1023,39 @@ mod tests {
         } else {
             None
         };
+        let no_target =
+            if resolve_targets {
+                Mock::given(method("GET"))
+                    .and(query_param("act", "discuss"))
+                    .and(query_param("id", "20"))
+                    .respond_with(ResponseTemplate::new(200).set_body_string(
+                        r#"<div class="header"><h5 class="title">Diskusi</h5></div>"#,
+                    ))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let mut items = Vec::new();
+                for (meeting_id, attempts, path) in [
+                    (20, 0, "portal-outbox/no-target.pdf"),
+                    (21, 4, "portal-outbox/final-lookup.pdf"),
+                ] {
+                    disk.put(path, b"%PDF-unsent".as_slice()).await?;
+                    let item = create!(PortalOutboxItem {
+                        owner_hash: &owner,
+                        action: PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD,
+                        payload: json!({"courses_id": 7, "meeting_id": meeting_id}),
+                        status: PortalOutboxItem::STATUS_QUEUED,
+                        confirmed_at: Some(now),
+                        file_path: Some(path.to_owned()),
+                        attempts: attempts,
+                    })
+                    .await?;
+                    items.push((item.id, path, attempts + 1));
+                }
+                items
+            } else {
+                Vec::new()
+            };
 
         SendPortalOutboxJob::new(account.id)
             .send(&config, client)
@@ -1045,6 +1089,17 @@ mod tests {
             assert_eq!(queued.status, PortalOutboxItem::STATUS_QUEUED);
             assert_eq!(queued.file_path.as_deref(), Some(path));
             assert!(disk.exists(path).await?);
+        }
+        for (id, path, attempts) in no_target {
+            let item = PortalOutboxItem::find(id).await?.unwrap();
+            assert_eq!(item.status, PortalOutboxItem::STATUS_FAILED);
+            assert_eq!(item.attempts, attempts);
+            assert_eq!(
+                item.last_error.as_deref(),
+                Some(ASSIGNMENT_TARGET_UNAVAILABLE)
+            );
+            assert!(item.file_path.is_none());
+            assert!(!disk.exists(path).await?);
         }
         Ok(())
     }
