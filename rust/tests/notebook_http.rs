@@ -180,6 +180,47 @@ async fn source_chunks_find_legacy_citations_and_share_the_rate_limit(app: Appli
 }
 
 #[laravel::test(app = app)]
+async fn deleting_a_course_source_remembers_the_dismissal_and_cascades_chunks(app: Application) {
+    use laravel::db::{self, values};
+
+    seed_campus("source-delete").await;
+    let key = format!("portal_owner_{}", hash_sanctum_token("source-delete"));
+    laravel::cache::put(&key, "student_source_delete", 1.hours())
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {
+            "id": 1_i64, "owner_hash": "student_source_delete", "title": "Class", "kind": "course",
+        })
+        .await
+        .unwrap();
+    db::table("notebook_sources").insert(values! {
+        "id": 1_i64, "notebook_id": 1_i64, "kind": "meeting", "meeting_id": "class-1", "title": "Meeting",
+    }).await.unwrap();
+    db::table("notebook_chunks").insert(values! {
+        "notebook_id": 1_i64, "notebook_source_id": 1_i64, "position": 0_i64, "content": "Material",
+    }).await.unwrap();
+    let session = json!({"campus_session_token":"source-delete","_token":"csrf"});
+    app.delete("/api/v1/notebooks/1/sources/1")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("message", "Sumber dihapus.");
+    app.delete("/api/notebooks/1/sources/1")
+        .header("x-csrf-token", "csrf")
+        .with_session(session)
+        .await
+        .assert_status(404)
+        .assert_json_path("message", "Sumber tidak ditemukan.");
+    assert_eq!(db::table("notebook_chunks").count().await.unwrap(), 0);
+    let dismissals = app::models::NotebookDismissal::query().get().await.unwrap();
+    assert_eq!(dismissals.len(), 1);
+    assert_eq!(dismissals[0].kind, "meeting");
+    assert_eq!(dismissals[0].reference, "class-1");
+}
+
+#[laravel::test(app = app)]
 async fn notes_copy_text_and_quiz_practice_scores_server_side(app: Application) {
     use laravel::db::{self, values};
 

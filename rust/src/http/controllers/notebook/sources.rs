@@ -8,12 +8,80 @@ use laravel::http::{Request, Response};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::models::{Notebook, NotebookChunk, NotebookMessage, NotebookSource};
+use crate::models::{
+    Notebook, NotebookChunk, NotebookDismissal, NotebookMessage, NotebookSource, PortalArchivedFile,
+};
 
 use super::{finish, invalid, iso, library, messages, owned_notebook, route_id, status};
 
 static NOTE_MARKS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)|[*_`]+").unwrap());
+
+pub(crate) async fn destroy(request: Request) -> Response {
+    let result = async {
+        let (Some(id), Some(source_id)) =
+            (route_id(&request, "notebook"), route_id(&request, "source"))
+        else {
+            return Ok(status(404, "Endpoint tidak ditemukan.", None));
+        };
+        let Some(notebook) = owned_notebook(&request, id).await? else {
+            return Ok(status(404, "Notebook tidak ditemukan.", None));
+        };
+        let Some(source) = notebook
+            .sources()
+            .filter(NotebookSource::id.eq(source_id))
+            .first()
+            .await?
+        else {
+            return Ok(status(404, "Sumber tidak ditemukan.", None));
+        };
+        if notebook.kind == Notebook::KIND_COURSE {
+            let dismissal = match source.kind.as_str() {
+                NotebookSource::KIND_ARCHIVED_FILE => {
+                    let reference = if source.archived_source_url.is_some() {
+                        source.archived_source_url.clone()
+                    } else if let Some(id) = source.portal_archived_file_id {
+                        PortalArchivedFile::find(id)
+                            .await?
+                            .map(|file| file.source_url)
+                    } else {
+                        None
+                    };
+                    reference.map(|reference| (NotebookDismissal::KIND_ARCHIVED_FILE, reference))
+                }
+                NotebookSource::KIND_MEETING => source
+                    .meeting_id
+                    .clone()
+                    .map(|reference| (NotebookDismissal::KIND_MEETING, reference)),
+                _ => None,
+            };
+            if let Some((kind, reference)) = dismissal.filter(|(_, value)| !value.is_empty()) {
+                let now = laravel::now().timestamp();
+                db::table("notebook_dismissals")
+                    .insert_or_ignore(values! {
+                        "notebook_id":id, "kind":kind,
+                        "reference":reference.chars().take(512).collect::<String>(),
+                        "created_at":now, "updated_at":now,
+                    })
+                    .await?;
+            }
+        }
+        if let Some(path) = &source.disk_path {
+            let disk = laravel::storage::disk(&library::limits().uploads.disk)?;
+            if disk.exists(path).await? {
+                disk.delete(path).await?;
+            }
+        }
+        notebook
+            .sources()
+            .filter(NotebookSource::id.eq(source_id))
+            .delete()
+            .await?;
+        Ok(status(200, "Sumber dihapus.", None))
+    }
+    .await;
+    finish(result, "Gagal menghapus sumber")
+}
 
 pub(crate) async fn note_to_source(request: Request) -> Response {
     let result = async {
