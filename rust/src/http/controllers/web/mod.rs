@@ -8,7 +8,6 @@ mod notebook_ai;
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
 use laravel::http::{Middleware, Next, Request, Response};
 use laravel::session::Session;
 use serde_json::{Value, json};
@@ -16,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::portal::PortalConfig;
 use crate::http::middleware::{EnsurePortalWebSession, PortalSessionStatus};
+use crate::http::portal::auth::Auth;
 use crate::portal::{PortalClient, PortalError, PortalSessionManager};
 
 struct Campus;
@@ -50,22 +50,17 @@ impl PortalSessionStatus for Campus {
         if token == "0" {
             return Ok(false);
         }
-        Ok(session_manager()?.validate_session(token).await?)
+        Auth::new(session_manager()?).validate_session(token).await
     }
 
     async fn is_session_usable(&self, token: &str) -> laravel::Result<bool> {
-        Ok(session_manager()?
-            .get_session(token)
-            .await?
-            .is_some_and(|campus| campus.is_active && campus.expires_at > Timestamp::now()))
+        Auth::new(session_manager()?).is_session_usable(token).await
     }
 
     async fn is_offline_session(&self, token: Option<&str>) -> laravel::Result<bool> {
-        let Some(token) = token else { return Ok(false) };
-        Ok(session_manager()?
-            .get_session(token)
-            .await?
-            .is_some_and(|campus| campus.is_offline))
+        Auth::new(session_manager()?)
+            .is_offline_session(token)
+            .await
     }
 
     async fn offline_reconnect_mode(&self, _: &str) -> laravel::Result<Option<String>> {

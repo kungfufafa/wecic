@@ -4,6 +4,7 @@ use laravel::Result;
 use laravel::config::broadcasting::ConnectionConfig;
 use laravel::db::{self, col, values};
 use laravel::http::{Json, Middleware, Next, Request, Response};
+use laravel::time::{Dates, ToSpan};
 use serde_json::{Map, Value, json};
 
 use super::{ENDED_SESSION, NO_SESSION, failure, success, token};
@@ -13,9 +14,14 @@ use crate::config::services::SanctumConfig;
 use crate::http::middleware::{
     PortalSession, PortalSessionStatus, StartPortalSession, error_envelope,
 };
+use crate::http::portal_data::login::{
+    background_status, flush_after_login, update_offline_background,
+};
 use crate::http::rate_limit::mark_failed_login;
-use crate::portal::{PortalError, PortalSession as CampusSession, PortalSessionManager};
-use crate::snapshots::OfflineAccess;
+use crate::portal::{
+    PortalError, PortalSession as CampusSession, PortalSessionManager, is_reviewer_username,
+};
+use crate::snapshots::{OfflineAccess, OfflineLogin};
 
 const CHECK_FAILED: &str = "Sesi kampus belum bisa diperiksa. Coba lagi sebentar.";
 const PORTAL_UNREACHABLE: &str =
@@ -36,6 +42,22 @@ impl Auth {
             .extension::<Arc<Self>>()
             .cloned()
             .ok_or_else(|| laravel::abort(500))
+    }
+
+    fn offline(&self) -> OfflineAccess {
+        let config = laravel::config();
+        OfflineAccess::new(
+            config.section::<PortalConfig>().clone(),
+            self.sessions.clone(),
+            config.app.key.as_deref(),
+        )
+    }
+
+    async fn offline_owner(&self, token: &str) -> Result<Option<String>> {
+        self.offline()
+            .offline_session_owner(token)
+            .await
+            .map_err(|error| laravel::Error::new(503, error))
     }
 }
 
@@ -64,24 +86,27 @@ impl Middleware for AuthorizeChannelSession {
 
 impl PortalSessionStatus for Auth {
     async fn validate_session(&self, token: &str) -> Result<bool> {
-        Ok(self.sessions.validate_session(token).await?)
+        Ok(self.offline_owner(token).await?.is_some()
+            || self.sessions.validate_session(token).await?)
     }
 
     async fn is_session_usable(&self, token: &str) -> Result<bool> {
-        Ok(self.sessions.get_session(token).await?.is_some_and(usable))
+        Ok(self.offline_owner(token).await?.is_some()
+            || self.sessions.get_session(token).await?.is_some_and(usable))
     }
 
     async fn is_offline_session(&self, token: Option<&str>) -> Result<bool> {
         let Some(token) = token else { return Ok(false) };
-        Ok(self
-            .sessions
-            .get_session(token)
-            .await?
-            .is_some_and(|session| session.is_offline))
+        Ok(self.offline_owner(token).await?.is_some()
+            || self
+                .sessions
+                .get_session(token)
+                .await?
+                .is_some_and(|session| session.is_offline))
     }
 
-    async fn offline_reconnect_mode(&self, _: &str) -> Result<Option<String>> {
-        Ok(None)
+    async fn offline_reconnect_mode(&self, token: &str) -> Result<Option<String>> {
+        Ok(self.offline_owner(token).await?.map(|_| "manual".into()))
     }
 }
 
@@ -186,23 +211,83 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
     }
     let username = fields["username"].as_str().unwrap_or_default().trim();
     let password = fields["password"].as_str().unwrap_or_default();
-    let opted_out = matches!(
-        fields.get("background_sync"),
-        Some(value)
-            if value.as_bool() == Some(false)
-                || value.as_i64() == Some(0)
-                || value.as_str() == Some("0")
-    );
+    let opt_in = fields.get("background_sync").map(|value| {
+        value.as_bool() == Some(true) || value.as_i64() == Some(1) || value.as_str() == Some("1")
+    });
     let auth = Auth::of(&request)?;
+    let config = laravel::config();
+    let portal = config.section::<PortalConfig>();
+    let reviewer = is_reviewer_username(&portal.reviewer, username);
+    let offline = auth.offline();
+    let owner = offline.owner_for_username(username);
+    let previous_hash = if !reviewer && offline.enabled() && portal.outbox.enabled {
+        offline
+            .find(&owner)
+            .await
+            .ok()
+            .flatten()
+            .map(|account| account.password_hash)
+            .filter(|hash| !hash.is_empty())
+    } else {
+        None
+    };
     let session = PortalSession::of(&request).ok_or_else(|| laravel::abort(500))?;
-    let (campus_token, campus) = match auth
+    let (campus_token, user_info, expires_at, is_offline) = match auth
         .sessions
-        .create_session(username, password, !opted_out)
+        .create_session(username, password, opt_in != Some(false))
         .await
     {
-        Ok(created) => created,
+        Ok((token, campus)) => {
+            let remembered = async {
+                if reviewer {
+                    return Ok(());
+                }
+                if opt_in == Some(false) {
+                    offline.disable_background_sync(username).await?;
+                }
+                if offline.enabled() || (opt_in != Some(false) && offline.background_configured()) {
+                    offline
+                        .remember_online(&token, password, opt_in)
+                        .await
+                        .map_err(|error| laravel::Error::new(503, error))?;
+                }
+                Ok::<_, laravel::Error>(())
+            }
+            .await;
+            if let Err(error) = remembered {
+                let _ = auth.sessions.destroy_session(&token).await;
+                return Err(error);
+            }
+            (token, json!(campus.user_info), campus.expires_at, false)
+        }
         Err(PortalError::Connection | PortalError::InvalidResponse) => {
-            return Ok(failure(PORTAL_UNREACHABLE, 503, false));
+            match offline.login(username, password).await {
+                Ok(OfflineLogin::Authenticated {
+                    session_token,
+                    user_info,
+                }) => {
+                    if let Err(error) =
+                        update_offline_background(&offline, &owner, username, password, opt_in)
+                            .await
+                    {
+                        let _ = offline.end_offline_session(&session_token).await;
+                        return Err(error);
+                    }
+                    let seconds =
+                        i64::try_from(portal.session_idle_timeout.max(1)).unwrap_or(i64::MAX);
+                    (
+                        session_token,
+                        user_info,
+                        laravel::now().plus(seconds.seconds()).timestamp(),
+                        true,
+                    )
+                }
+                Ok(OfflineLogin::WrongPassword) => {
+                    mark_failed_login(&request);
+                    return Ok(failure(PORTAL_UNREACHABLE, 503, false));
+                }
+                _ => return Ok(failure(PORTAL_UNREACHABLE, 503, false)),
+            }
         }
         Err(PortalError::CredentialsRefused | PortalError::LoginUnconfirmed) => {
             mark_failed_login(&request);
@@ -214,33 +299,45 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
         }
         Err(error) => return Err(error.into()),
     };
-    if opted_out {
-        let config = laravel::config();
-        let offline = OfflineAccess::new(
-            config.section::<PortalConfig>().clone(),
-            auth.sessions.clone(),
-            config.app.key.as_deref(),
-        );
-        if let Err(error) = offline.disable_background_sync(username).await {
-            let _ = auth.sessions.destroy_session(&campus_token).await;
-            return Err(error);
-        }
+    if let Some(previous) = session.get::<String>("campus_session_token") {
+        let _ = offline.end_offline_session(&previous).await;
+        let _ = auth.sessions.destroy_session_locally(&previous).await;
     }
     session.regenerate()?;
     session.put("campus_session_token", &campus_token)?;
-    session.put("campus_user_info", &campus.user_info)?;
-    session.put("campus_offline", false)?;
-    session.put("campus_offline_reconnect", Value::Null)?;
+    session.put("campus_user_info", &user_info)?;
+    session.put("campus_offline", is_offline)?;
+    let reconnect = is_offline.then_some("manual");
+    session.put("campus_offline_reconnect", reconnect)?;
+    session.forget("portal_outbox_credential");
+    if is_offline {
+        if let Some(hash) = previous_hash {
+            session.put("portal_outbox_credential", hash)?;
+        }
+    } else if !reviewer && portal.outbox.enabled {
+        let verified_hash = match previous_hash {
+            Some(hash) if laravel::hash::check(password, &hash).await => Some(hash),
+            _ => None,
+        };
+        flush_after_login(
+            portal,
+            owner.clone(),
+            campus_token,
+            session.id(),
+            verified_hash,
+        );
+    }
     let mut data = json!({
-        "user_info": campus.user_info,
-        "expires_at": date(campus.expires_at),
-        "offline": false,
-        "offline_reconnect": null,
-        "background_sync": null,
+        "user_info": user_info,
+        "expires_at": date(expires_at),
+        "offline": is_offline,
+        "offline_reconnect": reconnect,
+        "background_sync": if reviewer { Value::Null } else { background_status(portal, &offline, &owner).await },
     });
     if mobile {
-        let device_name = fields["device_name"]
-            .as_str()
+        let device_name = fields
+            .get("device_name")
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|name| !name.is_empty());
         let previous = StartPortalSession::mobile_session(&request);
@@ -250,7 +347,12 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
         data["token_type"] = json!("Bearer");
         mobile_data(&mut data, &session);
     }
-    Ok(success("Login berhasil", Some(data), true))
+    let message = if is_offline {
+        "Portal kampus sedang tidak bisa diakses. Kamu masuk dalam mode offline: data diambil dari arsip WeCIC dan aksi ke portal belum tersedia. Keluar lalu masuk lagi saat portal kampus sudah bisa diakses."
+    } else {
+        "Login berhasil"
+    };
+    Ok(success(message, Some(data), true))
 }
 
 async fn issue(
@@ -362,6 +464,13 @@ pub(crate) async fn refresh(request: Request) -> Result<Response> {
         return Ok(failure(NO_SESSION, 401, false));
     };
     let auth = Auth::of(&request)?;
+    if auth.offline_owner(&token).await?.is_some() {
+        return Ok(failure(
+            "Kamu sedang di mode offline. Keluar lalu masuk lagi saat portal kampus sudah bisa diakses.",
+            409,
+            true,
+        ));
+    }
     match auth.is_offline_session(Some(&token)).await {
         Ok(true) => {
             return Ok(failure(
@@ -425,6 +534,7 @@ pub(crate) async fn logout(mut request: Request) -> Result<Response> {
                 .delete()
                 .await;
         }
+        cleared &= auth.offline().end_offline_session(&token).await.is_ok();
         cleared &= auth.sessions.destroy_session(&token).await.is_ok();
     }
     if let Some(cookie) = request.extension::<laravel::session::Session>() {
@@ -491,6 +601,7 @@ mod tests {
                 ("DB_CONNECTION", "sqlite"),
                 ("DATABASE_URL", "sqlite::memory:"),
                 ("PORTAL_OWNER_KEY", "fixture-owner-key"),
+                ("PORTAL_ARCHIVE_OFFLINE_LOGIN", "false"),
             ])
             .refresh_database()
             .with_routing(|routing, _| {

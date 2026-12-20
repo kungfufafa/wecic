@@ -1,48 +1,19 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use laravel::{
-    config::Config,
-    prelude::*,
-    session::{Identity, SessionStore, Write},
-    time::ToSpan,
-};
+use laravel::{config::Config, prelude::*};
 
 use crate::{
     auth::sanctum::{DatabaseMobileTokens, SanctumGuard},
     config::services::SanctumConfig,
     http::{
         middleware::{
-            EnsurePortalOnline, PortalSessionMiddleware, StartPortalSession,
+            EnsurePortalOnline, MobileSessionCache, PortalSessionMiddleware, StartPortalSession,
             VerifyCsrfTokenMiddleware,
         },
         portal_data::{self, PortalData},
         rate_limit::PortalRateLimiter,
     },
 };
-
-pub(crate) fn register_offline_auth(config: &Config) -> impl FnOnce(&mut Router) + 'static {
-    let portal = Arc::new(PortalData::new(config));
-    let guard = SanctumGuard::new(DatabaseMobileTokens, config.section::<SanctumConfig>());
-    let lifetime = *config.session.lifetime;
-    move |route| {
-        for prefix in ["", "/v1"] {
-            route.prefix(prefix).group(|route| {
-                route.post("/auth/token", portal_data::login).middleware((
-                    StartPortalSession::new(guard.clone(), MobileStore, lifetime).token_mode(),
-                    VerifyCsrfTokenMiddleware,
-                    PortalRateLimiter::Login,
-                    portal_data::InjectPortalData(portal.clone()),
-                ));
-                route.post("/auth/login", portal_data::login).middleware((
-                    StartPortalSession::new(guard.clone(), MobileStore, lifetime),
-                    VerifyCsrfTokenMiddleware,
-                    PortalRateLimiter::Login,
-                    portal_data::InjectPortalData(portal.clone()),
-                ));
-            });
-        }
-    }
-}
 
 pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
     let portal = Arc::new(PortalData::new(config));
@@ -60,7 +31,7 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                 route
                     .get("/support/download", portal_data::support_download)
                     .middleware((
-                        StartPortalSession::new(guard.clone(), MobileStore, lifetime),
+                        StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime),
                         VerifyCsrfTokenMiddleware,
                         PortalSessionMiddleware::new(portal.clone()).page_mode(),
                         EnsurePortalOnline::new(portal.clone()).page_mode(),
@@ -68,7 +39,7 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                     ));
                 route
                     .middleware((
-                        StartPortalSession::new(guard.clone(), MobileStore, lifetime),
+                        StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime),
                         VerifyCsrfTokenMiddleware,
                         PortalSessionMiddleware::new(portal.clone()),
                         portal_data::InjectPortalData(portal.clone()),
@@ -168,51 +139,5 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                     });
             });
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct MobileStore;
-
-impl MobileStore {
-    fn key(id: &str) -> String {
-        format!("portal-mobile-session:{id}")
-    }
-}
-
-impl SessionStore for MobileStore {
-    async fn read(&self, id: &str, _: Duration) -> laravel::Result<Option<String>> {
-        laravel::cache::get(&Self::key(id)).await
-    }
-
-    async fn write(
-        &self,
-        id: &str,
-        payload: String,
-        lifetime: Duration,
-        _: &Identity,
-        write: Write,
-    ) -> laravel::Result<()> {
-        let key = Self::key(id);
-        laravel::cache::lock(&format!("{key}:lock"), 5.seconds())?
-            .block(5.seconds())
-            .get(|| async {
-                if write == Write::New || laravel::cache::get::<String>(&key).await?.is_some() {
-                    laravel::cache::put(&key, payload, lifetime).await?;
-                }
-                Ok(())
-            })
-            .await
-    }
-
-    async fn destroy(&self, id: &str) -> laravel::Result<()> {
-        let key = Self::key(id);
-        laravel::cache::lock(&format!("{key}:lock"), 5.seconds())?
-            .block(5.seconds())
-            .get(|| async {
-                laravel::cache::forget(&key).await?;
-                Ok(())
-            })
-            .await
     }
 }

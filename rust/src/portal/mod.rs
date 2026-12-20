@@ -14,6 +14,7 @@ pub use client::{LoginResult, PortalClient, PortalConnection};
 pub use credentials::{Credentials, unwrap_php_serialized_string};
 pub use fetch_policy::PortalFetchPolicy;
 pub use recorder::{PortalResponseRecorder, RecordingContext};
+pub(crate) use reviewer::matches_username as is_reviewer_username;
 pub use session::{KeepAliveOutcome, PortalSession, PortalSessionManager};
 pub use url_guard::PortalUrlGuard;
 

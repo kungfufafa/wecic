@@ -37,6 +37,23 @@ pub struct PortalSession {
     php_cookies: Option<PhpCookies>,
 }
 
+impl PortalSession {
+    fn cookies(&self) -> Option<PortalCookies> {
+        if let Some(cookies) = &self.php_cookies {
+            return cookies.open();
+        }
+        self.encrypted_cookies
+            .as_deref()
+            .and_then(|value| crypt::decrypt_string(value).ok())
+            .and_then(|snapshot| PortalCookies::restore(&snapshot).ok())
+    }
+
+    pub(crate) fn is_reviewer(&self) -> bool {
+        self.username == reviewer::SESSION_USERNAME
+            && self.cookies().is_some_and(|cookies| cookies.is_reviewer())
+    }
+}
+
 #[derive(Deserialize)]
 struct PhpSession {
     token: String,
@@ -470,18 +487,8 @@ impl PortalSessionManager {
         &self,
         session: &PortalSession,
     ) -> Result<Option<PortalConnection>, PortalError> {
-        if let Some(cookies) = &session.php_cookies {
-            return cookies
-                .open()
-                .map(|cookies| self.client.connect(cookies))
-                .transpose();
-        }
-        let cookies = session
-            .encrypted_cookies
-            .as_deref()
-            .and_then(|value| crypt::decrypt_string(value).ok())
-            .and_then(|snapshot| PortalCookies::restore(&snapshot).ok());
-        cookies
+        session
+            .cookies()
             .map(|cookies| self.client.connect(cookies))
             .transpose()
     }

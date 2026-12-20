@@ -30,14 +30,6 @@ pub(crate) fn routes(route: &mut Router) {
         .middleware(VerifyCsrfTokenMiddleware)
         .group(|route| {
             route
-                .post("/login", web::auth::login)
-                .middleware(PortalRateLimiter::Login);
-            route.get("/session", web::auth::check);
-            route
-                .post("/session/refresh", web::auth::refresh)
-                .middleware(PortalRateLimiter::Action);
-            route.post("/logout", web::auth::logout);
-            route
                 .middleware(web::auth::online_session())
                 .group(|route| {
                     route.get("/password/form", web::password::inspect);

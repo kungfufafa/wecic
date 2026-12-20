@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
+use app::config::portal::PortalConfig;
 use laravel::Application;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -15,7 +17,7 @@ const PROTECTED: &[(&str, &str)] = &[
     ("/notebook/pengaturan-ai", "notebook-ai-settings"),
 ];
 
-fn fixture(environment: &str, valid_portal: bool) -> laravel::foundation::ApplicationBuilder {
+fn fixture(environment: &str) -> laravel::foundation::ApplicationBuilder {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_owned();
     copy_views(
@@ -38,15 +40,9 @@ fn fixture(environment: &str, valid_portal: bool) -> laravel::foundation::Applic
         .with_envs([
             ("APP_ENV", environment),
             ("PORTAL_DEMO", "true"),
-            (
-                "CAMPUS_BASE_URL",
-                if valid_portal {
-                    "https://portal.invalid"
-                } else {
-                    "http://portal.invalid"
-                },
-            ),
+            ("CAMPUS_BASE_URL", "https://portal.invalid"),
             ("PORTAL_REVIEWER_USERNAME", "rejected-user"),
+            ("PORTAL_REVIEWER_PASSWORD", "reviewer-fixture-password"),
             ("NOTEBOOK_AI_PROVIDER", "anthropic"),
             ("NOTEBOOK_AI_INGEST_PROVIDER", "gemini"),
             ("GEMINI_FREE_TIER", "true"),
@@ -71,16 +67,16 @@ fn copy_views(source: &Path, target: &Path) {
 }
 
 fn app() -> Application {
-    fixture("testing", true).create()
+    fixture("testing").create()
 }
 
 fn demo_app() -> Application {
-    fixture("local", true).create()
+    fixture("local").create()
 }
 
 #[cfg(feature = "sqlite")]
 fn history_app() -> Application {
-    fixture("testing", true)
+    fixture("testing")
         .with_envs([
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite::memory:"),
@@ -165,7 +161,7 @@ async fn protected_pages_redirect_guests_and_invalid_notebook_ids_are_not_routes
     for id in ["not-a-number", "-42", "9223372036854775808"] {
         app.get(format!("/notebook/{id}")).await.assert_not_found();
     }
-    app.get("/dashboard").await.assert_not_found();
+    app.get("/dashboard").await.assert_redirect_to("/login");
 }
 
 #[laravel::test(app = demo_app)]
@@ -223,20 +219,26 @@ async fn a_missing_campus_session_is_cleared_but_a_check_failure_keeps_it(app: A
         .assert_redirect_to("/login")
         .assert_session_missing("campus_session_token");
 
-    let unavailable = fixture("testing", false).create();
-    unavailable
-        .get("/")
+    let prefix = &app.config().section::<PortalConfig>().session_prefix;
+    let invalid_session_key = format!("{prefix}missing");
+    laravel::cache::put(
+        &invalid_session_key,
+        "invalid session record",
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    app.get("/")
         .with_session(&stale)
         .await
         .assert_redirect_to("/dashboard")
         .assert_session_has("campus_session_token", "missing");
-    let response = unavailable.get("/login").with_session(&stale).await;
+    let response = app.get("/login").with_session(&stale).await;
     assert_page(&response, "login");
     response
         .assert_session_has("campus_session_token", "missing")
         .assert_dont_see("forgetEndedSession()");
-    unavailable
-        .get("/notebook")
+    app.get("/notebook")
         .with_session(&stale)
         .await
         .assert_status(503);

@@ -129,6 +129,13 @@ pub(crate) async fn background_sync(mut request: Request) -> laravel::Result<Res
     Ok(handle(&request, "Gagal mengubah sinkronisasi background", async |context| {
         let config = laravel::config();
         let config = config.section::<PortalConfig>();
+        if form.enabled
+            && !context.access.is_offline()
+            && context.portal.sessions.get_session(&context.token).await?
+                .is_some_and(|session| session.is_reviewer())
+        {
+            return Ok(error("Sinkronisasi background tidak tersedia untuk akun peninjau.", 409, true));
+        }
         let mut account = context.portal.offline.find(context.access.owner()).await?;
         let message = if !form.enabled {
             if let Some(account) = &mut account {

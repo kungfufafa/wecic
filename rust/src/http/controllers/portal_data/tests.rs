@@ -20,9 +20,43 @@ fn app() -> Application {
             ("PORTAL_ARCHIVE_ENABLED", "true"),
             ("PORTAL_ARCHIVE_OFFLINE_LOGIN", "true"),
             ("CAMPUS_REQUEST_TIMEOUT", "1"),
+            ("PORTAL_REVIEWER_USERNAME", "store-reviewer"),
+            ("PORTAL_REVIEWER_PASSWORD", "reviewer-fixture-password"),
         ])
         .refresh_database()
         .create()
+}
+
+#[laravel::test(app = app)]
+async fn reviewer_login_does_not_record_offline_credentials(app: Application) {
+    let sign_in = app
+        .post("/api/v1/auth/token")
+        .json(json!({
+            "username": "store-reviewer",
+            "password": "reviewer-fixture-password",
+            "background_sync": true
+        }))
+        .await;
+    sign_in
+        .assert_ok()
+        .assert_json_path("data.user_info.name", "Mahasiswa Contoh")
+        .assert_json_path("data.background_sync", Value::Null);
+    let body = sign_in.json();
+    let token = body["data"]["token"].as_str().unwrap();
+    app.patch("/api/v1/archive/background-sync")
+        .header("authorization", format!("Bearer {token}"))
+        .json(json!({"enabled": true, "password": "reviewer-fixture-password"}))
+        .await
+        .assert_status(409);
+    let portal = PortalData::new(&laravel::config());
+    assert!(
+        portal
+            .offline
+            .find(&portal.offline.owner_for_username("store-reviewer"))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[laravel::test(app = app)]
@@ -61,14 +95,41 @@ async fn offline_login_issues_mobile_bearer_and_preserves_cookie_contract(app: A
         .assert_ok()
         .assert_json_path("user_info.name", "Student")
         .assert_json_path("meta.status", "offline");
-    app.post("/api/auth/login")
+    app.get("/api/v1/auth/session")
+        .header("authorization", format!("Bearer {token}"))
+        .await
+        .assert_ok()
+        .assert_json_path("data.offline", true)
+        .assert_json_path("data.offline_reconnect", "manual");
+    let signed_in = app
+        .post("/api/auth/login")
         .with_session(json!({"_token":"matching"}))
         .header("x-csrf-token", "matching")
         .json(form)
-        .await
+        .await;
+    signed_in
         .assert_ok()
         .assert_json_path("data.offline_reconnect", "manual")
         .assert_json_missing_path("data.token");
+    let csrf = signed_in.session("_token").unwrap().as_str().unwrap();
+    app.get("/")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/dashboard");
+    app.post("/api/auth/session/refresh")
+        .with_cookies_from(&signed_in)
+        .header("x-csrf-token", csrf)
+        .await
+        .assert_status(409);
+    app.post("/api/auth/logout")
+        .with_cookies_from(&signed_in)
+        .header("x-csrf-token", csrf)
+        .await
+        .assert_ok();
+    app.get("/api/auth/session")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_status(401);
 }
 
 async fn offline_account() -> (PortalData, String, String) {

@@ -5,7 +5,7 @@ pub(super) const SESSION_USERNAME: &str = "store-reviewer";
 pub(super) const MARKER_COOKIE: &str = "wecic_store_reviewer";
 pub(super) const MARKER_DOMAIN: &str = "store-reviewer.invalid";
 
-pub(super) fn matches_username(config: &PortalReviewerConfig, username: &str) -> bool {
+pub(crate) fn matches_username(config: &PortalReviewerConfig, username: &str) -> bool {
     let configured = config.username.trim();
     !configured.is_empty()
         && !config.password.is_empty()
