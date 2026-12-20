@@ -980,7 +980,8 @@ async fn dispatch(mut request: Request, action: Action) -> Result<Response> {
         return Ok(status(404, "Notebook tidak ditemukan.", None));
     };
     let owner = &notebook.owner_hash;
-    let providers = OwnerSettings::load(owner).await?.providers().ok();
+    let settings = OwnerSettings::load(owner).await?;
+    let providers = settings.providers().ok();
     let processors = providers
         .as_ref()
         .map(Processors::from_providers)
@@ -1067,7 +1068,7 @@ async fn dispatch(mut request: Request, action: Action) -> Result<Response> {
     if !spend(&key).await? {
         return Ok(status(429, DAILY, None));
     }
-    let result = match ai.generate(&request).await {
+    let result = match settings.generate(ai, &request).await {
         Ok(result) => result,
         Err(error) => {
             if !matches!(

@@ -319,6 +319,17 @@ async fn notebook_update_selects_owned_sources_and_delete_clears_course(app: App
             "/class/x%2Fy?dosen_id=42&course_id=51",
         )
         .assert_json_path("data.context_source_ids", json!([1]));
+    app.post("/api/v1/notebooks/1/sources")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .json(json!({"type":"text","title":"New","content":"New source text"}))
+        .await
+        .assert_status(201);
+    app.get("/api/v1/notebooks/1")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.context_source_ids", json!([1, 4]));
     for (id, prefix, emptied) in [(1, "/api/v1", true), (3, "/api", false)] {
         app.delete(format!("{prefix}/notebooks/{id}"))
             .header("x-csrf-token", "csrf")
@@ -584,6 +595,65 @@ async fn archived_source_import_filters_by_owner_and_can_retry_missing_blob(app:
         .assert_ok()
         .assert_json_path("data.source.status", "ready");
     assert_eq!(db::table("notebook_sources").count().await.unwrap(), 1);
+}
+
+#[laravel::test]
+async fn automatic_source_waits_and_refunds_read_when_provider_rejects_model() {
+    use laravel::db::{self, values};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error":{"code":"model_not_found"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let app = builder()
+        .with_envs([
+            ("NOTEBOOK_AI_PROVIDER", "openai".to_owned()),
+            ("OPENAI_COMPATIBLE_API_KEY", "test-key".to_owned()),
+            ("OPENAI_COMPATIBLE_MODEL", "test-model".to_owned()),
+            ("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri())),
+            ("OPENAI_COMPATIBLE_IMAGE_INPUT", "true".to_owned()),
+        ])
+        .create();
+    app.boot().await.unwrap();
+    app.scope(async || {
+        let _disk = laravel::storage::fake("local").unwrap();
+        laravel::storage::disk("local").unwrap()
+            .put("portal-archive/ab/abcdef", b"image".as_slice()).await.unwrap();
+        seed_campus("auto-read").await;
+        let owner = "student_auto_read";
+        let owner_key = format!("portal_owner_{}", hash_sanctum_token("auto-read"));
+        laravel::cache::put(&owner_key, owner, 1.hours()).await.unwrap();
+        db::table("notebooks")
+            .insert(values! {"id":1_i64,"owner_hash":owner,"kind":"course","title":"Course"})
+            .await.unwrap();
+        db::table("portal_archived_files").insert(values! {
+            "id":1_i64,"owner_hash":owner,"kind":"modul","source_url":"https://portal.invalid/image",
+            "filename":"slide.png","mime":"image/png","size":5_i64,"sha256":"abcdef","archived_at":laravel::now().timestamp(),
+        }).await.unwrap();
+        db::table("notebook_sources").insert(values! {
+            "id":1_i64,"notebook_id":1_i64,"portal_archived_file_id":1_i64,
+            "kind":"archived_file","status":"pending","title":"Slide","mime":"image/png",
+        }).await.unwrap();
+        let session = json!({"campus_session_token":"auto-read","_token":"csrf"});
+        app.post("/api/ai-consent").header("x-csrf-token","csrf")
+            .with_session(session.clone()).json(json!({"accept":true})).await.assert_ok();
+        app.get("/api/v1/notebooks/1").with_session(session).await.assert_ok()
+            .assert_json_path("data.sources.0.status","pending")
+            .assert_json_path_where("data.sources.0.error", |value: String| value.contains("sedang tidak bisa dipakai"));
+        let source = app::models::NotebookSource::find(1).await.unwrap().unwrap();
+        assert!(source.queued_at.is_none());
+        assert!(source.requested_at.is_none());
+        let date = laravel::now().timestamp().to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(7))).date();
+        assert_eq!(laravel::cache::get(&format!("notebook-reads:{owner}:{date}")).await.unwrap(), Some(0_u32));
+    }).await;
+    server.verify().await;
 }
 
 #[laravel::test(app = app)]
@@ -877,6 +947,72 @@ async fn settings_hide_keys_and_update_consent_when_the_provider_changes(app: Ap
         .assert_ok()
         .assert_json_path("data.settings.providers.anthropic.has_key", false)
         .assert_json_path("data.consent.consent_key", "gemini:free");
+}
+
+#[laravel::test(app = app)]
+async fn chat_revalidates_a_saved_custom_endpoint_before_sending(app: Application) {
+    use laravel::db::{self, values};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"stop","message":{"content":"Should not be sent"}}]
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    seed_campus("saved-endpoint").await;
+    let owner = "student_saved_endpoint";
+    let owner_key = format!("portal_owner_{}", hash_sanctum_token("saved-endpoint"));
+    laravel::cache::put(&owner_key, owner, 1.hours())
+        .await
+        .unwrap();
+    db::table("notebook_ai_settings")
+        .insert(values! {
+            "owner_hash":owner,"provider":"openai","openai_model":"test-model",
+            "openai_api_key":laravel::crypt::encrypt_string("test-key").unwrap(),
+            "openai_base_url":format!("{}/v1", server.uri()),
+        })
+        .await
+        .unwrap();
+    db::table("notebooks")
+        .insert(values! {"id":1_i64,"owner_hash":owner,"title":"Course"})
+        .await
+        .unwrap();
+    db::table("notebook_sources")
+        .insert(values! {
+            "id":1_i64,"notebook_id":1_i64,"kind":"text","status":"ready","title":"Source",
+        })
+        .await
+        .unwrap();
+    db::table("notebook_chunks").insert(values! {
+        "notebook_id":1_i64,"notebook_source_id":1_i64,"position":0_i64,"content":"Course material.",
+    }).await.unwrap();
+    let session = json!({"campus_session_token":"saved-endpoint","_token":"csrf"});
+    app.post("/api/ai-consent")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .json(json!({"accept":true}))
+        .await
+        .assert_ok();
+    for scheme in ["http", "https"] {
+        db::table("notebook_ai_settings")
+            .filter(db::col("owner_hash").eq(owner))
+            .update(values! {"openai_base_url":format!("{scheme}://{}/v1",server.address())})
+            .await
+            .unwrap();
+        app.post("/api/v1/notebooks/1/messages")
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+            .json(json!({"question":"Explain the course material"}))
+            .await
+            .assert_status(503)
+            .assert_json_path("data.ai_status", "model_misconfigured");
+    }
+    server.verify().await;
 }
 
 #[laravel::test(app = app)]

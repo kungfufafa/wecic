@@ -675,16 +675,14 @@ async fn save_meeting(
             .await?;
         existing.id
     } else {
-        db::table("notebook_sources")
-            .insert_get_id(
-                fields
-                    .set("notebook_id", notebook.id)
-                    .set("kind", NotebookSource::KIND_MEETING)
-                    .set("meeting_id", id)
-                    .set("created_at", now),
-                "id",
-            )
-            .await?
+        library::insert_source(
+            notebook.id,
+            fields
+                .set("kind", NotebookSource::KIND_MEETING)
+                .set("meeting_id", id)
+                .set("created_at", now),
+        )
+        .await?
     };
     library::index(
         notebook.id,

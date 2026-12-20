@@ -9,7 +9,8 @@ use crate::config::portal::PortalConfig;
 use crate::models::{
     Notebook, NotebookChunk, NotebookDismissal, NotebookSource, PortalArchivedFile,
 };
-use crate::notebook::documents::SourceReader;
+use crate::notebook::ai::AiError;
+use crate::notebook::documents::{SourceError, SourceReader};
 
 use super::{library, settings::OwnerSettings, sources::stalled};
 
@@ -272,19 +273,18 @@ pub(super) async fn add_archive(
     } else {
         title.trim()
     };
-    let id = db::table(TABLE)
-        .insert_get_id(
-            values! {
-                "notebook_id":notebook.id,"kind":NotebookSource::KIND_ARCHIVED_FILE,
-                "portal_archived_file_id":file.id,"archived_source_url":file.source_url.as_str(),
-                "meeting_id":file.meeting_id.clone(),"meeting_number":file.meeting_number,
-                "title":title.chars().take(255).collect::<String>(),"mime":file.mime.as_str(),
-                "status":NotebookSource::STATUS_PENDING,"requested_at":requested.then_some(now),
-                "created_at":now,"updated_at":now,
-            },
-            "id",
-        )
-        .await?;
+    let id = library::insert_source(
+        notebook.id,
+        values! {
+            "kind":NotebookSource::KIND_ARCHIVED_FILE,
+            "portal_archived_file_id":file.id,"archived_source_url":file.source_url.as_str(),
+            "meeting_id":file.meeting_id.clone(),"meeting_number":file.meeting_number,
+            "title":title.chars().take(255).collect::<String>(),"mime":file.mime.as_str(),
+            "status":NotebookSource::STATUS_PENDING,"requested_at":requested.then_some(now),
+            "created_at":now,"updated_at":now,
+        },
+    )
+    .await?;
     Ok(Some(id))
 }
 
@@ -303,11 +303,11 @@ pub(super) async fn add_upload(
         .filter(|value| !value.is_empty())
         .unwrap_or("Berkas unggahan");
     let now = laravel::now().timestamp();
-    db::table(TABLE).insert_get_id(values! {
-        "notebook_id":notebook.id,"kind":NotebookSource::KIND_UPLOAD,"disk_path":path,
+    library::insert_source(notebook.id, values! {
+        "kind":NotebookSource::KIND_UPLOAD,"disk_path":path,
         "title":filename.chars().take(255).collect::<String>(),"mime":mime,
         "status":NotebookSource::STATUS_PENDING,"requested_at":now,"created_at":now,"updated_at":now,
-    }, "id").await
+    }).await
 }
 
 async fn mark(id: i64, wait: bool, reason: &str) -> Result<()> {
@@ -395,37 +395,62 @@ async fn read(notebook: &Notebook, source: &NotebookSource, automatic: bool) -> 
     if by_model && automatic && !reader.model_is_usable() {
         return mark(source.id, true, WAIT_AI).await;
     }
-    if by_model
-        && reader.model_is_usable()
-        && !library::spend_read(&notebook.owner_hash, automatic).await?
-    {
-        return mark(
-            source.id,
-            automatic,
-            if automatic {
-                WAIT_READS
-            } else {
-                "Kuota baca berkas dengan AI hari ini sudah habis. Ketuk \"Baca ulang\" besok."
-            },
-        )
-        .await;
+    let debit = if by_model && reader.model_is_usable() {
+        match library::spend_read(&notebook.owner_hash, automatic).await? {
+            Some(key) => Some(key),
+            None => return mark(
+                source.id,
+                automatic,
+                if automatic {
+                    WAIT_READS
+                } else {
+                    "Kuota baca berkas dengan AI hari ini sudah habis. Ketuk \"Baca ulang\" besok."
+                },
+            )
+            .await,
+        }
+    } else {
+        None
+    };
+    let read = async {
+        if by_model {
+            settings.check_endpoint(providers.ingest()).await?;
+        }
+        reader.read(&body, mime, &filename).await
     }
-    match reader.read(&body, mime, &filename).await {
+    .await;
+    match read {
         Ok(read) => {
             let chat = providers.chat();
             let summarize = consent
                 && chat.is_usable()
-                && (by_model || library::spend_read(&notebook.owner_hash, automatic).await?);
+                && (by_model
+                    || library::spend_read(&notebook.owner_hash, automatic)
+                        .await?
+                        .is_some());
             library::index(
                 notebook.id,
                 source.id,
                 read.pages,
                 read.truncated,
-                summarize.then_some(chat),
+                summarize.then_some((&settings, chat)),
             )
             .await
         }
-        Err(error) => mark(source.id, false, &error.to_string()).await,
+        Err(error) => {
+            if matches!(
+                error,
+                SourceError::Ai(AiError::Misconfigured(_) | AiError::NotConfigured(_))
+            ) {
+                if let Some(key) = debit {
+                    cache::decrement(&key, 1).await?;
+                }
+                if automatic {
+                    return mark(source.id, true, WAIT_AI).await;
+                }
+            }
+            mark(source.id, false, &error.to_string()).await
+        }
     }
 }
 

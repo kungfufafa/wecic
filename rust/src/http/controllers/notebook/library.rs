@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use jiff::{ToSpan, tz::TimeZone};
-use laravel::db::{self, values};
+use laravel::db::{self, Values, values};
 use laravel::{Result, cache};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -47,9 +47,9 @@ pub(super) fn source_limit(notebook: &Notebook) -> usize {
     .max(1)
 }
 
-pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<bool> {
+pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<Option<String>> {
     let key = format!("notebook-reads:{owner}:{}", today());
-    cache::lock(&format!("{key}:lock"), 5.seconds())?
+    let spent = cache::lock(&format!("{key}:lock"), 5.seconds())?
         .block(5.seconds())
         .get(|| async {
             let used = cache::get::<u32>(&key).await?.unwrap_or_default();
@@ -66,7 +66,29 @@ pub(super) async fn spend_read(owner: &str, automatic: bool) -> Result<bool> {
             cache::increment_or_add(&key, 1, Duration::from_secs(86_400)).await?;
             Ok(true)
         })
-        .await
+        .await?;
+    Ok(spent.then_some(key))
+}
+
+pub(super) async fn insert_source(notebook: i64, fields: Values) -> Result<i64> {
+    let id = db::table(SOURCE_TABLE)
+        .insert_get_id(fields.set("notebook_id", notebook), "id")
+        .await?;
+    if let Some(mut ids) = Notebook::find(notebook)
+        .await?
+        .and_then(|notebook| notebook.context_source_ids)
+        .and_then(|ids| ids.as_array().cloned())
+        && !ids.iter().any(|value| super::integer(value) == Some(id))
+    {
+        ids.push(json!(id));
+        db::table("notebooks")
+            .filter(Notebook::id.eq(notebook))
+            .update(
+                values! {"context_source_ids":json!(ids),"updated_at":laravel::now().timestamp()},
+            )
+            .await?;
+    }
+    Ok(id)
 }
 
 pub(super) async fn add_text(
@@ -82,18 +104,18 @@ pub(super) async fn add_text(
         .filter(|provider| provider.is_usable());
     let summarize = if let Some(provider) = provider
         && settings.processors()?.granted(&notebook.owner_hash).await?
-        && spend_read(&notebook.owner_hash, false).await?
+        && spend_read(&notebook.owner_hash, false).await?.is_some()
     {
-        Some(provider)
+        Some((&settings, provider))
     } else {
         None
     };
     let now = laravel::now().timestamp();
-    let id = db::table(SOURCE_TABLE).insert_get_id(values! {
-        "notebook_id":notebook.id, "kind":NotebookSource::KIND_TEXT, "mime":"text/plain",
+    let id = insert_source(notebook.id, values! {
+        "kind":NotebookSource::KIND_TEXT, "mime":"text/plain",
         "title":title.chars().take(255).collect::<String>(), "status":NotebookSource::STATUS_PROCESSING,
         "requested_at":now, "created_at":now, "updated_at":now,
-    }, "id").await?;
+    }).await?;
     index(
         notebook.id,
         id,
@@ -115,7 +137,7 @@ pub(super) async fn index(
     source: i64,
     pages: Vec<SourcePage>,
     mut truncated: bool,
-    summarize: Option<&AiClient>,
+    summarize: Option<(&OwnerSettings, &AiClient)>,
 ) -> Result<()> {
     let mut chunks = Vec::new();
     let mut total = 0;
@@ -138,8 +160,8 @@ pub(super) async fn index(
         }).await?;
         return Ok(());
     }
-    let guide = if let Some(client) = summarize {
-        guide(client, &chunks).await
+    let guide = if let Some((settings, client)) = summarize {
+        guide(settings, client, &chunks).await
     } else {
         Guide::default()
     };
@@ -242,7 +264,11 @@ struct Guide {
     questions: Option<Value>,
 }
 
-async fn guide(client: &AiClient, chunks: &[(Option<u32>, String)]) -> Guide {
+async fn guide(
+    settings: &OwnerSettings,
+    client: &AiClient,
+    chunks: &[(Option<u32>, String)],
+) -> Guide {
     let input = summary_input(chunks);
     if client.capabilities().structured_output != StructuredOutput::None {
         let schema = json!({
@@ -253,8 +279,8 @@ async fn guide(client: &AiClient, chunks: &[(Option<u32>, String)]) -> Guide {
                 "questions":{"type":"array","items":{"type":"string"},"description":"3 pertanyaan pemahaman."},
             },
         });
-        match client
-            .generate(&guide_request(&input, GUIDE_PROMPT, Some(schema)))
+        match settings
+            .generate(client, &guide_request(&input, GUIDE_PROMPT, Some(schema)))
             .await
         {
             Ok(answer) => {
@@ -285,8 +311,8 @@ async fn guide(client: &AiClient, chunks: &[(Option<u32>, String)]) -> Guide {
             Err(_) => return Guide::default(),
         }
     }
-    match client
-        .generate(&guide_request(&input, SUMMARY_PROMPT, None))
+    match settings
+        .generate(client, &guide_request(&input, SUMMARY_PROMPT, None))
         .await
     {
         Ok(answer) => plain_guide(&answer.text, answer.truncated),
