@@ -1,0 +1,81 @@
+{% extends "layouts/app.html" %}
+{% from "components/button.html" import button %}
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/card/footer.html" import footer as card_footer %}
+{% from "components/icon.html" import icon as draw_icon %}
+{% from "components/page-hero.html" import page_hero %}
+{% from "components/data/routes.html" import route_paths %}
+{% set route_name = "account.delete" %}
+
+{% block title %}Hapus Akun{% endblock %}
+{% block page_id %}account-delete{% endblock %}
+{# Nothing on this page comes from a dataset, so there is nothing to sync. #}
+{% set hide_sync_refresh = true %}
+
+{% block content %}
+    <div class="mx-auto w-full max-w-2xl">
+        <a
+            href="{{ url(route_paths['profile']) }}"
+            class="mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-md text-xs font-medium text-ink-subtle transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        >
+            {{ draw_icon(name="chevron-left", attrs={"class": "size-3.5!", "width": "14", "height": "14"}) }}
+            <span>Kembali ke Profil</span>
+        </a>
+
+        {{ page_hero(title="Hapus akun") }}
+
+        {% call card(as="section", title="Yang ikut dihapus", titleId="account-delete-title", attrs={"aria-labelledby": "account-delete-title"}) %}
+            {% call card_body(attrs={"class": "flex flex-col gap-4 text-sm text-ink-muted"}) %}
+                <ul class="flex list-disc flex-col gap-2 ps-5 leading-relaxed marker:text-ink-subtle">
+                    <li>Arsip data portal, riwayat versi, dan berkas materi.</li>
+                    <li>Notebook, sumber, unggahan, dan percakapan.</li>
+                    <li>Akses offline dan sinkronisasi di background.</li>
+                    <li>Notifikasi, antrean offline, dan semua sesi login.</li>
+                </ul>
+                <p class="leading-relaxed">Akun portal kampus tidak terpengaruh. Data yang dihapus tidak bisa dikembalikan.</p>
+            {% endcall %}
+            {% call card_footer() %}
+                {% call button(variant="destructive", size="sm", attrs={"id": "account-delete"}) %}Hapus akun saya{% endcall %}
+            {% endcall %}
+        {% endcall %}
+    </div>
+{% endblock %}
+
+{% block scripts %}
+    <script>
+        document.addEventListener('DOMContentLoaded', async () => {
+            const app = window.portalApp;
+            const deleteButton = document.getElementById('account-delete');
+
+            deleteButton.addEventListener('click', () => {
+                if (!window.confirm('Hapus akun WeCIC dan semua datamu? Kamu akan keluar dari semua perangkat dan data tidak bisa dikembalikan.')) {
+                    return;
+                }
+
+                app.isLoggingOut = true;
+
+                app.withSubmitLoading(deleteButton, async () => {
+                    try {
+                        const payload = await app.request('/api/account', {
+                            method: 'DELETE',
+                            json: { confirm: true },
+                            redirectOnAuth: false,
+                            timeout: 45000,
+                        });
+
+                        app.storeNotice(payload?.message || 'Akun WeCIC kamu sudah dihapus.', 'success');
+                        app.disconnectRealtime();
+                        app.clearOfflineData();
+                        window.location.href = '/login';
+                    } catch (error) {
+                        app.isLoggingOut = false;
+                        app.showNotice(`Akun gagal dihapus. ${app.describeError(error)}`, 'error');
+                    }
+                });
+            });
+
+            await app.ensureAuthenticated();
+        });
+    </script>
+{% endblock %}

@@ -5,7 +5,7 @@ use laravel::foundation::ApplicationBuilder;
 use crate::config::notebook::NotebookConfig;
 use crate::config::portal::PortalConfig;
 use crate::config::services::{SanctumConfig, ServicesConfig};
-use crate::routes;
+use crate::{demo, routes};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -20,19 +20,22 @@ pub fn configure() -> ApplicationBuilder {
                 failed.table = "rust_failed_jobs".into();
             }
             config.set(queue);
-            config.set(PortalConfig::from_env(env));
+            let mut portal = PortalConfig::from_env(env);
+            demo::configure_portal(config.app.env.as_str(), &mut portal);
+            config.set(portal);
             config.set(NotebookConfig::from_env(env));
             config.set(ServicesConfig::from_env(env));
             config.set(SanctumConfig::from_env(env));
         })
         .with_routing(|routing, config| {
-            let config = config.clone();
+            let notebook_config = config.clone();
             routing
                 .web(routes::web::routes)
                 .api(move |route| {
                     routes::api::routes(route);
-                    routes::api_notebook::routes(route, &config);
+                    routes::api_notebook::routes(route, &notebook_config);
                 })
                 .health("/up");
+            demo::register_routes(routing, config);
         })
 }

@@ -340,7 +340,7 @@ fn record_key<'a>(paths: impl Iterator<Item = &'a str>, record: &Value) -> Optio
     }
     let key = parts.join("|");
     Some(if key.chars().count() > 191 {
-        format!("sha256:{}", dedupe(&[&key]))
+        format!("sha1:{}", super::legacy_keys::sha1(&key))
     } else {
         key
     })
@@ -501,6 +501,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn record_key_matches_php_sha1_after_191_characters() {
+        let long = "é".repeat(190);
+        assert_eq!(
+            record_key(
+                ["name", "suffix"].into_iter(),
+                &json!({"name": long, "suffix": "ab"})
+            )
+            .as_deref(),
+            Some("sha1:97a531a6817ebebc46362c8c4dba8e81c241e9d1"),
+        );
+        assert_eq!(
+            record_key(["name", "suffix"].into_iter(), &json!({"name": long})).unwrap(),
+            format!("{long}|"),
+        );
+    }
 
     #[test]
     fn unreadable_snapshots_keep_baselines_and_aliases_do_not_resend() {

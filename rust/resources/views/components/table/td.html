@@ -1,0 +1,5 @@
+{# A body cell (app.ui.td). #}
+{% macro td(slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<td {{ attrs.merge({"class": 'border-b border-border-light px-4 py-3 text-sm'}) }}>{{ caller() if caller is defined else slot|default("", true) }}</td>
+{% endmacro %}

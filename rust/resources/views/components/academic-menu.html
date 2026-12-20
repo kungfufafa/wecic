@@ -1,0 +1,23 @@
+{# KRS & Perwalian · Nilai · Transkrip, above every academic page.
+    `active` names the current one: krs, grades or transcript. `underline`
+    draws the underlined tabs that sit in <x-page-hero>'s `tabs` slot
+    (without the segmented bar's bottom margin). `accent` is ignored;
+    delete it where you see it. #}
+{% from "components/view-tab.html" import view_tab %}
+{% from "components/view-tabs.html" import view_tabs %}
+{% from "components/data/routes.html" import route_paths %}
+{% macro academic_menu(active, underline=false, accent=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+{% set academicLinks = [
+    ('krs', {'href': url(route_paths['krs.index']), 'label': 'KRS & Perwalian'}),
+    ('grades', {'href': url(route_paths['grades.index']), 'label': 'Nilai'}),
+    ('transcript', {'href': url(route_paths['transcript.index']), 'label': 'Transkrip'})
+] %}
+<nav {{ attrs.merge({"class": ('' if underline else 'mb-4')}) }} aria-label="Menu akademik">
+    {% call view_tabs(underline=underline) %}
+        {% for key, link in academicLinks %}
+            {% call view_tab(href=link['href'], active=active == key, underline=underline) %}{{ link['label'] }}{% endcall %}
+        {% endfor %}
+    {% endcall %}
+</nav>
+{% endmacro %}

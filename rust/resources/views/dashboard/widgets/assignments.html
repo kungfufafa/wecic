@@ -1,0 +1,19 @@
+{% from "components/card/index.html" import card %}
+{% from "components/section.html" import section %}
+{% from "components/skeleton.html" import skeleton %}
+{# "Tugas": pending assignments in one list card (filled by scripts/assignments,
+    which also writes their number into #dashboard-assignments-count: "Tugas · 4"). #}
+{% set section_count %}{% endset %}
+{% call section(title="Tugas", titleId="dashboard-assignments-title", attrs={"id": "dashboard-assignments", "class": "min-w-0 scroll-mt-20", "data-dashboard-widget": "assignments"}, count=section_count, countAttrs={"id": "dashboard-assignments-count"}) %}
+
+    <div id="dashboard-pending-assignments" aria-busy="true">
+        {% call card() %}
+            <div class="flex flex-col gap-3 px-4 py-3 sm:px-5" aria-hidden="true">
+                {{ skeleton(attrs={"class": "h-3.5 w-1/3"}) }}
+                {{ skeleton(attrs={"class": "h-5 w-2/3"}) }}
+                {{ skeleton(attrs={"class": "h-3.5 w-1/2"}) }}
+            </div>
+        {% endcall %}
+        <span class="sr-only">Memuat tugas…</span>
+    </div>
+{% endcall %}
