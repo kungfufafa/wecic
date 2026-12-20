@@ -1,6 +1,8 @@
 pub mod app;
 pub mod auth;
 pub mod config;
+pub mod factories;
+pub mod models;
 pub mod routes;
 pub mod testing;
 

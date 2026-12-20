@@ -6,8 +6,11 @@ use crate::config::portal::PortalConfig;
 use crate::config::services::{SanctumConfig, ServicesConfig};
 use crate::routes;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_migrations(migrations())
         .with_config(|config, env| {
             config.set(PortalConfig::from_env(env));
             config.set(NotebookConfig::from_env(env));
