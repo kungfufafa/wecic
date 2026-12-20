@@ -10,6 +10,7 @@ use laravel::{cache, crypt, storage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 const ABANDONED: &str =
     "Pengiriman terhenti sebelum portal menjawab, jadi belum pasti file ini sudah diterima.";
@@ -496,18 +497,21 @@ impl PortalOutbox {
         let progress = async |stage: OperationStage| {
             let _ = PortalOperationTracker.progress(id, stage.update()).await;
         };
-        let result = match target {
-            UploadTarget::Assignment(target) => {
-                service
-                    .submit_assignment(token, target, attachment, fields, progress)
-                    .await
+        let result = bounded_upload(self.uploads.work_budget(), async {
+            match target {
+                UploadTarget::Assignment(target) => {
+                    service
+                        .submit_assignment(token, target, attachment, fields, progress)
+                        .await
+                }
+                UploadTarget::Exam(id) => {
+                    service
+                        .submit_exam(token, id, attachment, fields, progress)
+                        .await
+                }
             }
-            UploadTarget::Exam(id) => {
-                service
-                    .submit_exam(token, id, attachment, fields, progress)
-                    .await
-            }
-        };
+        })
+        .await;
         let stage = match result {
             Ok(UploadOutcome::Uploaded) => OperationStage::Completed,
             Ok(UploadOutcome::Unverified) => OperationStage::Unverified,
@@ -684,6 +688,30 @@ enum Completion {
     Unverified,
     Deferred,
     SessionExpired,
+}
+
+async fn bounded_upload(
+    budget: Duration,
+    upload: impl Future<Output = Result<UploadOutcome, PortalError>>,
+) -> Result<UploadOutcome, PortalError> {
+    tokio::time::timeout(budget, upload)
+        .await
+        .unwrap_or(Ok(UploadOutcome::Unverified))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn upload_budget_bounds_an_unanswered_portal_write(_app: laravel::Application) {
+        let locks = PortalUploadLocks::new(180);
+        assert_eq!(locks.work_budget(), Duration::from_secs(165));
+        assert_eq!(
+            bounded_upload(Duration::ZERO, std::future::pending()).await,
+            Ok(UploadOutcome::Unverified)
+        );
+    }
 }
 
 fn completion(result: Result<UploadOutcome, PortalError>) -> Completion {

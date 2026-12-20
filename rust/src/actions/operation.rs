@@ -3,6 +3,7 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 use laravel::cache;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -186,6 +187,10 @@ impl PortalUploadLocks {
             stale_after: SignedDuration::from_secs(limit),
             lease_duration: SignedDuration::from_secs(600.max(limit.saturating_add(60))),
         }
+    }
+
+    pub(super) fn work_budget(self) -> Duration {
+        self.stale_after.unsigned_abs() - Duration::from_secs(15)
     }
 
     pub async fn acquire(
