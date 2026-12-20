@@ -56,6 +56,28 @@ fn profile(name: &str) -> Value {
     json!({"personal_data": {"nim": "202301001", "nama": name}, "extracted_at": "volatile"})
 }
 
+#[laravel::test(app = app)]
+async fn semester_t_credits_count_once_and_only_towards_credit_progress(_app: Application) {
+    use super::builder::{conversion_credits, conversion_ids, credit_progress};
+    let advising = json!({"krs_history": [
+        {"semester": "1", "krs_id": 1}, {"semester": "T", "krs_id": "2"},
+        {"semester": "T", "krs_id": 2}, {"semester": "T", "krs_id": 3},
+    ]});
+    assert_eq!(conversion_ids(&advising), [2, 3]);
+    let courses = json!([
+        {"code": "CS001", "name": "Graded already", "sks": 2},
+        {"code": "CS002", "name": "Transferred", "sks": 3},
+        {"code": "cs002", "name": "Duplicate", "sks": 3},
+    ]);
+    let credits = conversion_credits(entries(&courses), &[&json!({"code": "CS001"})]);
+    assert_eq!(credits["sks"], 3);
+    assert_eq!(credits["course_count"], 1);
+    assert_eq!(credits["already_graded_codes"], json!(["CS001"]));
+    let official = json!({"ipk": 3.5, "sks_total": 120, "sks_remaining": 24});
+    assert_eq!(credit_progress(Some(&official), 119, 3, 144), (123, 21));
+    assert_eq!(credit_progress(None, 119, 3, 144), (122, 22));
+}
+
 #[derive(Default)]
 struct Builder {
     calls: AtomicUsize,

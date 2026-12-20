@@ -350,6 +350,8 @@ impl Pages<'_> {
             .flat_map(|semester| entries(&semester["courses"]))
             .filter(|course| course["is_graded"] == true)
             .collect();
+        let conversion = self.conversion(&advising, &courses).await?;
+        let conversion_sks = conversion["sks"].as_i64().unwrap_or_default();
         let sks = courses
             .iter()
             .filter_map(|course| course["sks"].as_i64())
@@ -360,27 +362,63 @@ impl Pages<'_> {
             .sum::<f64>();
         let ipk = (sks > 0).then(|| (quality / sks as f64 * 100.0).round() / 100.0);
         let official_ipk = official.and_then(|summary| summary["ipk"].as_f64());
-        let official_sks = official.and_then(|summary| summary["sks_total"].as_i64());
         let passed = courses
             .iter()
             .filter(|course| course["weight"].as_f64().is_some_and(|weight| weight > 0.0))
             .filter_map(|course| course["sks"].as_i64())
             .sum::<i64>();
-        let earned = official_sks.unwrap_or(passed);
         let target = official
             .and_then(|summary| summary["target_sks"].as_i64())
             .unwrap_or(i64::from(config.academic.target_sks));
+        let (earned, remaining) = credit_progress(official, passed, conversion_sks, target);
         Ok(json!({
             "found": !semesters.is_empty(), "semesters": semesters, "transcript": courses,
             "transcript_print_url": score.as_ref().ok().and_then(|score| score.get("transcript_print_url")),
+            "conversion": conversion,
             "summary": {"official": official, "computed": {"ipk": ipk, "sks_total": sks, "sks_passed": passed, "quality_points_total": quality},
-                "ipk": official_ipk.or(ipk), "sks_passed": earned, "conversion_sks": 0, "quality_points_total": official.and_then(|summary| summary["quality_points_total"].as_f64()).unwrap_or(quality),
+                "ipk": official_ipk.or(ipk), "sks_passed": earned, "conversion_sks": conversion_sks, "quality_points_total": official.and_then(|summary| summary["quality_points_total"].as_f64()).unwrap_or(quality),
                 "source": if official_ipk.is_some() { "official" } else { "computed" },
-                "progress": {"target_sks": target, "remaining_sks": (target - earned).max(0)}},
+                "progress": {"target_sks": target, "remaining_sks": remaining}},
             "sources": {"khs": source, "is_partial": source != khs::SOURCE_SCORE, "score_page": score_status,
                 "krs_detail": detail_status, "krs_id": id},
             "extracted_at": laravel::now().timestamp(),
         }))
+    }
+
+    async fn conversion(&mut self, advising: &Value, graded: &[&Value]) -> Result<Value> {
+        let ids = conversion_ids(advising);
+        let mut status = if advising.is_null() {
+            "skipped"
+        } else if ids.is_empty() {
+            "none"
+        } else {
+            "ok"
+        };
+        let mut courses = Vec::new();
+        for id in &ids {
+            let detail = match self
+                .parameterized("student_krs_detail", &[("id", id.to_string())])
+                .await
+            {
+                Ok((_, html)) => krs_detail::extract(&html, *id).map_err(SnapshotError::from),
+                Err(error) => Err(error),
+            };
+            match detail {
+                Ok(detail) => courses.extend_from_slice(entries(&detail["courses"])),
+                Err(error @ SnapshotError::Portal(PortalError::SessionExpired)) => {
+                    return Err(error);
+                }
+                Err(_) => {
+                    status = "failed";
+                    courses.clear();
+                    break;
+                }
+            }
+        }
+        let mut conversion = conversion_credits(&courses, graded);
+        conversion["status"] = json!(status);
+        conversion["krs_ids"] = json!(ids);
+        Ok(conversion)
     }
 
     async fn class_detail(&mut self, key: &DatasetKey) -> Result<Value> {
@@ -703,6 +741,81 @@ impl Pages<'_> {
             json!({"exams": parse_exams(&html), "source": "exam_page", "generated_at": laravel::now().timestamp()}),
         )
     }
+}
+
+pub(super) fn conversion_ids(advising: &Value) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    entries(&advising["krs_history"])
+        .iter()
+        .filter(|entry| entry["semester"] == "T")
+        .filter_map(|entry| scalar(&entry["krs_id"])?.parse().ok())
+        .filter(|id| *id > 0 && seen.insert(*id))
+        .collect()
+}
+
+pub(super) fn conversion_credits(courses: &[Value], graded: &[&Value]) -> Value {
+    let identity = |course: &Value| {
+        let code = course["code"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_uppercase();
+        let name = course["name"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let key = if code.is_empty() {
+            format!("name:{}", name.to_lowercase())
+        } else {
+            format!("code:{code}")
+        };
+        (code, name, key)
+    };
+    let graded: HashSet<_> = graded.iter().map(|course| identity(course).2).collect();
+    let mut seen = HashSet::new();
+    let mut counted = Vec::new();
+    let mut excluded = Vec::new();
+    let mut total = 0;
+    for course in courses {
+        let (code, name, key) = identity(course);
+        let sks = scalar(&course["sks"])
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or_default();
+        if (code.is_empty() && name.is_empty()) || sks <= 0 || !seen.insert(key.clone()) {
+            continue;
+        }
+        if graded.contains(&key) {
+            excluded.push(if code.is_empty() { name } else { code });
+        } else {
+            total += sks;
+            counted.push(
+                json!({"code": code, "name": (!name.is_empty()).then_some(name), "sks": sks}),
+            );
+        }
+    }
+    json!({"courses": counted, "course_count": counted.len(), "sks": total, "already_graded_codes": excluded})
+}
+
+pub(super) fn credit_progress(
+    official: Option<&Value>,
+    passed: i64,
+    conversion: i64,
+    target: i64,
+) -> (i64, i64) {
+    let official = official.filter(|summary| summary["ipk"].is_number());
+    let earned = official
+        .and_then(|summary| summary["sks_total"].as_i64())
+        .unwrap_or(passed)
+        + conversion;
+    let remaining = official
+        .and_then(|summary| {
+            summary["sks_remaining"]
+                .as_i64()
+                .map(|remaining| remaining - conversion)
+        })
+        .unwrap_or_else(|| target - earned);
+    (earned, remaining.max(0))
 }
 
 pub(crate) fn meeting_key(material: &Value) -> Option<DatasetKey> {
