@@ -33,5 +33,6 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .health("/up");
             demo::register_routes(routing, config);
+            routing.web(routes::web_portal::routes);
         })
 }
