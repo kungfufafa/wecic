@@ -1,0 +1,263 @@
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use laravel::http::{Json, Request, Response};
+use laravel::session::Session;
+use reqwest::Url;
+use scraper::{Html, Selector};
+use serde_json::{Value, json};
+
+use super::{auth, forget_campus, portal_client, token};
+use crate::demo::Mode;
+use crate::extractors::ensure_not_login;
+use crate::http::middleware::error_envelope;
+use crate::http::requests::{FormRequest, PortalPasswordChangeRequest, RequestContext};
+use crate::portal::{PortalConnection, PortalError, PortalSessionManager};
+
+const CURRENT: &[&str] = &[
+    "data[passwordold]",
+    "passwordold",
+    "old_password",
+    "password_old",
+    "current_password",
+];
+const NEW: &[&str] = &["data[password]", "password", "new_password"];
+const CONFIRM: &[&str] = &[
+    "data[konfirm]",
+    "konfirm",
+    "password_confirmation",
+    "confirm_password",
+    "new_password_confirmation",
+];
+
+pub(crate) async fn inspect(session: Session) -> Response {
+    let Some(token) = token(&session) else {
+        return auth::failure(401, auth::MISSING, false);
+    };
+    match load(&token).await {
+        Ok(page) => {
+            let fields = page.fields.iter().map(|(name, field)| (name, json!({
+                "type": field.kind, "has_value": !field.value.is_empty(), "required": field.required
+            }))).collect::<BTreeMap<_, _>>();
+            auth::success(
+                "Password form metadata retrieved successfully",
+                true,
+                Some(json!({
+                    "action_url": page.action.as_str(),
+                    "method": "POST",
+                    "password_fields": page.password_fields,
+                    "fields": fields,
+                    "extracted_at": laravel::now().timestamp().to_string(),
+                })),
+            )
+        }
+        Err(error) => failure(&session, error, "Gagal memuat form ubah password."),
+    }
+}
+
+pub(crate) async fn change(session: Session, mut request: Request) -> laravel::Result<Response> {
+    let Some(token) = token(&session) else {
+        return Ok(auth::failure(401, auth::MISSING, false));
+    };
+    request.load_input().await?;
+    let form = match PortalPasswordChangeRequest::validate_json(
+        request.parse()?,
+        &RequestContext {
+            has_campus_session_token: true,
+            ..RequestContext::default()
+        },
+    ) {
+        Ok(form) => form,
+        Err(error) => return Ok(Response::new(Json(error.api_body())).with_status(error.status())),
+    };
+    match submit(&token, form).await {
+        Ok((success, simulated)) => {
+            let message = if simulated && success {
+                "Password berhasil diubah (mode demo: password akun ini tetap sama)"
+            } else if success {
+                "Password berhasil diubah."
+            } else {
+                "Perubahan password tidak dikonfirmasi oleh portal kampus."
+            };
+            let mut body = error_envelope(message, true);
+            body["success"] = json!(success);
+            body["data"] = Value::Null;
+            body["status"] = json!(if success { "success" } else { "error" });
+            if simulated {
+                body["meta"]["simulated"] = json!(true);
+            }
+            Ok(Response::new(Json(body)).with_status(if success { 200 } else { 422 }))
+        }
+        Err(error) => Ok(failure(&session, error, "Gagal mengubah password.")),
+    }
+}
+
+fn failure(session: &Session, error: PortalError, message: &str) -> Response {
+    if error == PortalError::SessionExpired {
+        forget_campus(session);
+        return auth::failure(401, auth::ENDED, false);
+    }
+    auth::failure(500, message, true)
+}
+
+struct PasswordPage {
+    manager: PortalSessionManager,
+    connection: PortalConnection,
+    referer: Url,
+    action: Url,
+    fields: BTreeMap<String, FormField>,
+    password_fields: [String; 3],
+    simulated: bool,
+}
+
+struct FormField {
+    kind: String,
+    value: String,
+    required: bool,
+}
+
+async fn load(token: &str) -> Result<PasswordPage, PortalError> {
+    let client = portal_client()?;
+    let (_, form_url) = client.endpoint("password_form")?;
+    let (_, submit_url) = client.endpoint("password_submit")?;
+    let manager = PortalSessionManager::new(client.clone());
+    let campus = manager
+        .get_session(token)
+        .await?
+        .ok_or(PortalError::SessionExpired)?;
+    let simulated = Mode::current() == Some(Mode::Demo) && campus.laravel_session_id.is_some();
+    let connection = manager
+        .connection(token)
+        .await?
+        .ok_or(PortalError::SessionExpired)?;
+    let response = connection.get(form_url).await?;
+    let referer = response.url().clone();
+    let html = response.text().await.map_err(|_| PortalError::Connection)?;
+    ensure_not_login(&html).map_err(|_| PortalError::SessionExpired)?;
+
+    static FORMS: LazyLock<Selector> = LazyLock::new(|| Selector::parse("form").unwrap());
+    static FIELDS: LazyLock<Selector> =
+        LazyLock::new(|| Selector::parse("input[name], textarea[name], select[name]").unwrap());
+    let document = Html::parse_document(&html);
+    for form in document.select(&FORMS) {
+        let fields = form
+            .select(&FIELDS)
+            .filter_map(|element| {
+                let element = element.value();
+                let name = element.attr("name")?.trim();
+                let kind = element
+                    .attr("type")
+                    .unwrap_or(if element.name() == "select" {
+                        "select"
+                    } else {
+                        "text"
+                    })
+                    .to_ascii_lowercase();
+                if name.is_empty()
+                    || matches!(kind.as_str(), "submit" | "button" | "reset" | "file")
+                {
+                    return None;
+                }
+                Some((
+                    name.to_owned(),
+                    FormField {
+                        kind,
+                        value: element.attr("value").unwrap_or_default().to_owned(),
+                        required: element.attr("required").is_some(),
+                    },
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let field_name = |aliases: &[&str]| {
+            aliases
+                .iter()
+                .find_map(|alias| fields.get_key_value(*alias).map(|(name, _)| name.clone()))
+        };
+        let (Some(current), Some(new), Some(confirm)) =
+            (field_name(CURRENT), field_name(NEW), field_name(CONFIRM))
+        else {
+            continue;
+        };
+        if !form
+            .value()
+            .attr("method")
+            .unwrap_or("POST")
+            .eq_ignore_ascii_case("POST")
+        {
+            return Err(PortalError::InvalidResponse);
+        }
+        let action = match form
+            .value()
+            .attr("action")
+            .filter(|action| !action.trim().is_empty())
+        {
+            Some(action) => client.guard().resolve(action, &referer)?,
+            None => submit_url,
+        };
+        return Ok(PasswordPage {
+            manager,
+            connection,
+            referer,
+            action,
+            fields,
+            password_fields: [current, new, confirm],
+            simulated,
+        });
+    }
+    Err(PortalError::InvalidResponse)
+}
+
+async fn submit(
+    token: &str,
+    form: PortalPasswordChangeRequest,
+) -> Result<(bool, bool), PortalError> {
+    let page = load(token).await?;
+    let mut fields = page
+        .fields
+        .into_iter()
+        .map(|(name, field)| (name, field.value))
+        .collect::<BTreeMap<_, _>>();
+    fields.extend(page.password_fields.into_iter().zip([
+        form.current_password,
+        form.new_password,
+        form.new_password_confirmation,
+    ]));
+    let html = page
+        .connection
+        .post_form(page.action, &page.referer, &fields)
+        .await?
+        .text()
+        .await
+        .map_err(|_| PortalError::Connection)?;
+    ensure_not_login(&html).map_err(|_| PortalError::SessionExpired)?;
+    let success = change_confirmed(&html);
+    if success && !page.simulated {
+        let _ = page.manager.forget_stored_credentials(token).await;
+    }
+    Ok((success, page.simulated))
+}
+
+fn change_confirmed(html: &str) -> bool {
+    let document = Html::parse_document(html);
+    let text = document
+        .root_element()
+        .text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    ![
+        "password lama salah",
+        "password lama tidak",
+        "konfirmasi",
+        "tidak sesuai",
+        "gagal",
+        "error",
+        "salah",
+        "failed",
+    ]
+    .iter()
+    .any(|indicator| text.contains(indicator))
+        && ["berhasil", "sukses", "success", "disimpan", "tersimpan"]
+            .iter()
+            .any(|indicator| text.contains(indicator))
+}

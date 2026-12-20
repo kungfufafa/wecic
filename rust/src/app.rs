@@ -1,17 +1,22 @@
 use laravel::Application;
 use laravel::config::queue::{FailedJobs, Queue};
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::middleware::TrimStrings;
 
 use crate::config::notebook::NotebookConfig;
 use crate::config::portal::PortalConfig;
 use crate::config::services::{SanctumConfig, ServicesConfig};
+use crate::http::requests::portal_password_trim_exceptions;
 use crate::{demo, routes};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
-    Application::configure()
+    crate::http::configure(Application::configure())
         .with_migrations(migrations())
+        .with_middleware(|middleware, _| {
+            middleware.replace(TrimStrings::except(portal_password_trim_exceptions()));
+        })
         .with_config(|config, env| {
             let mut queue = Queue::from_env(env);
             if env.get::<String>("DB_QUEUE_FAILED_TABLE").is_none()
@@ -30,6 +35,7 @@ pub fn configure() -> ApplicationBuilder {
         .with_routing(|routing, config| {
             routing
                 .web(routes::web::routes)
+                .web(routes::web_app::routes)
                 .api(routes::api::routes)
                 .health("/up");
             demo::register_routes(routing, config);
