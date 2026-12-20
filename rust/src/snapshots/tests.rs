@@ -157,6 +157,49 @@ async fn diff_does_not_misattribute_a_keyless_removal_to_the_changed_row(_app: A
     );
 }
 
+#[laravel::test(app = app)]
+async fn offline_login_adopts_the_old_owner_account_and_archive(_app: Application) {
+    let mut config = config();
+    let old_secret = config.archive.owner_key.clone().unwrap();
+    let sessions = PortalSessionManager::new(PortalClient::new(config.clone()).unwrap());
+    let old = OfflineAccess::new(config.clone(), sessions.clone(), None);
+    let username = "202301001";
+    let old_owner = old.owner_for_username(username);
+    old.remember(username, "test-password", json!({"nim": username}), None)
+        .await
+        .unwrap();
+    let key = DatasetKey::unparameterized("profile");
+    let archive = DataArchive::new(config.clone());
+    archive
+        .record(
+            &old_owner,
+            &key,
+            profile("Archived Student"),
+            laravel::now().timestamp(),
+        )
+        .await
+        .unwrap();
+    config.archive.previous_owner_keys = vec![old_secret];
+    config.archive.owner_key = Some("rotated-test-owner-key".into());
+    let rotated = OfflineAccess::new(config, sessions, None);
+    let current = rotated.owner_for_username(username);
+    let OfflineLogin::Authenticated { session_token, .. } =
+        rotated.login(username, "test-password").await.unwrap()
+    else {
+        panic!("old account did not migrate");
+    };
+    assert_eq!(
+        rotated.access(&session_token).await.unwrap().owner(),
+        current
+    );
+    assert!(old.find(&old_owner).await.unwrap().is_none());
+    assert!(archive.restore(&old_owner, &key).await.unwrap().is_none());
+    assert_eq!(
+        archive.restore(&current, &key).await.unwrap().unwrap().data,
+        profile("Archived Student")
+    );
+}
+
 #[derive(Default)]
 struct Builder {
     calls: AtomicUsize,

@@ -5,6 +5,7 @@ mod diff;
 mod files;
 mod legacy;
 mod offline;
+mod rekey;
 mod repository;
 mod store;
 

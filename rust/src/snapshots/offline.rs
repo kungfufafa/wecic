@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use jiff::{Timestamp, ToSpan};
 use laravel::{cache, hash, model::create, time::Dates};
@@ -58,12 +58,8 @@ impl OfflineAccess {
         sessions: PortalSessionManager,
         app_key: Option<&str>,
     ) -> Self {
-        let owner_secret = config
-            .archive
-            .owner_key
-            .as_deref()
-            .or(app_key)
-            .filter(|secret| !secret.is_empty())
+        let owner_secret = nonempty(config.archive.owner_key.as_deref())
+            .or_else(|| nonempty(app_key))
             .unwrap_or("campus-observability")
             .to_owned();
         Self {
@@ -74,23 +70,60 @@ impl OfflineAccess {
     }
 
     pub fn owner_for_username(&self, username: &str) -> String {
-        let username = username.trim().to_ascii_lowercase();
-        let secret = self.owner_secret.as_bytes();
-        let mut key = [0_u8; 64];
-        if secret.len() > key.len() {
-            key[..32].copy_from_slice(&Sha256::digest(secret));
-        } else {
-            key[..secret.len()].copy_from_slice(secret);
-        }
-        let mut inner = Sha256::new();
-        inner.update(key.map(|byte| byte ^ 0x36));
-        inner.update(username);
-        let mut outer = Sha256::new();
-        outer.update(key.map(|byte| byte ^ 0x5c));
-        outer.update(inner.finalize());
-        format!("student_{}", hex::encode(&outer.finalize()[..8]))
+        owner_key(username, &self.owner_secret)
     }
 
+    async fn adopt_owner(&self, username: &str) -> String {
+        let owner = self.owner_for_username(username);
+        let app = &laravel::config().app;
+        let prior_app_key =
+            nonempty(self.config.archive.owner_key.as_deref()).and(app.key.as_deref());
+        let mut seen = HashSet::new();
+        for secret in self
+            .config
+            .archive
+            .previous_owner_keys
+            .iter()
+            .map(String::as_str)
+            .chain(prior_app_key)
+            .chain(app.previous_keys.iter().map(String::as_str))
+            .filter(|secret| !secret.is_empty() && *secret != self.owner_secret)
+        {
+            let previous = owner_key(username, secret);
+            if previous != owner
+                && seen.insert(previous.clone())
+                && super::rekey::move_owner(&previous, &owner).await.is_err()
+            {
+                break;
+            }
+        }
+        owner
+    }
+}
+
+fn nonempty(secret: Option<&str>) -> Option<&str> {
+    secret.filter(|secret| !secret.is_empty())
+}
+
+fn owner_key(username: &str, secret: &str) -> String {
+    let username = username.trim().to_ascii_lowercase();
+    let secret = secret.as_bytes();
+    let mut key = [0_u8; 64];
+    if secret.len() > key.len() {
+        key[..32].copy_from_slice(&Sha256::digest(secret));
+    } else {
+        key[..secret.len()].copy_from_slice(secret);
+    }
+    let mut inner = Sha256::new();
+    inner.update(key.map(|byte| byte ^ 0x36));
+    inner.update(username);
+    let mut outer = Sha256::new();
+    outer.update(key.map(|byte| byte ^ 0x5c));
+    outer.update(inner.finalize());
+    format!("student_{}", hex::encode(&outer.finalize()[..8]))
+}
+
+impl OfflineAccess {
     pub fn enabled(&self) -> bool {
         self.config.archive.enabled && self.config.archive.offline_login && !self.config.demo
     }
@@ -137,7 +170,7 @@ impl OfflineAccess {
         if self.config.demo {
             return Ok(());
         }
-        let owner = self.owner_for_username(username);
+        let owner = self.adopt_owner(username).await;
         let now = laravel::now().timestamp();
         let mut account = self.find(&owner).await?;
         let enabled_at = account
@@ -186,7 +219,7 @@ impl OfflineAccess {
         if !self.enabled() {
             return Ok(OfflineLogin::Unavailable);
         }
-        let owner = self.owner_for_username(username);
+        let owner = self.adopt_owner(username).await;
         let Some(mut account) = self.find(&owner).await? else {
             return Ok(OfflineLogin::Unavailable);
         };
@@ -243,7 +276,7 @@ impl OfflineAccess {
         }
         Ok(DatasetAccess {
             token: token.to_owned(),
-            owner: self.owner_for_username(&session.username),
+            owner: self.adopt_owner(&session.username).await,
             offline: session.is_offline,
         })
     }
