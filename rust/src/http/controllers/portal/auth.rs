@@ -8,12 +8,14 @@ use serde_json::{Map, Value, json};
 
 use super::{ENDED_SESSION, NO_SESSION, failure, success, token};
 use crate::auth::sanctum::{MobileSession, hash_sanctum_token};
+use crate::config::portal::PortalConfig;
 use crate::config::services::SanctumConfig;
 use crate::http::middleware::{
     PortalSession, PortalSessionStatus, StartPortalSession, error_envelope,
 };
 use crate::http::rate_limit::mark_failed_login;
 use crate::portal::{PortalError, PortalSession as CampusSession, PortalSessionManager};
+use crate::snapshots::OfflineAccess;
 
 const CHECK_FAILED: &str = "Sesi kampus belum bisa diperiksa. Coba lagi sebentar.";
 const PORTAL_UNREACHABLE: &str =
@@ -184,9 +186,19 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
     }
     let username = fields["username"].as_str().unwrap_or_default().trim();
     let password = fields["password"].as_str().unwrap_or_default();
+    let opted_out = matches!(
+        fields.get("background_sync"),
+        Some(value)
+            if value.as_bool() == Some(false)
+                || value.as_i64() == Some(0)
+                || value.as_str() == Some("0")
+    );
     let auth = Auth::of(&request)?;
     let session = PortalSession::of(&request).ok_or_else(|| laravel::abort(500))?;
-    let (campus_token, campus) = match auth.sessions.create_session(username, password, true).await
+    let (campus_token, campus) = match auth
+        .sessions
+        .create_session(username, password, !opted_out)
+        .await
     {
         Ok(created) => created,
         Err(PortalError::Connection | PortalError::InvalidResponse) => {
@@ -202,6 +214,18 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
         }
         Err(error) => return Err(error.into()),
     };
+    if opted_out {
+        let config = laravel::config();
+        let offline = OfflineAccess::new(
+            config.section::<PortalConfig>().clone(),
+            auth.sessions.clone(),
+            config.app.key.as_deref(),
+        );
+        if let Err(error) = offline.disable_background_sync(username).await {
+            let _ = auth.sessions.destroy_session(&campus_token).await;
+            return Err(error);
+        }
+    }
     session.regenerate()?;
     session.put("campus_session_token", &campus_token)?;
     session.put("campus_user_info", &campus.user_info)?;
@@ -415,4 +439,87 @@ pub(crate) async fn logout(mut request: Request) -> Result<Response> {
         "Logout berhasil (session cleared)"
     };
     Ok(success(message, None, false))
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::models::PortalOfflineAccount;
+    use crate::portal::PortalClient;
+    use laravel::config::Env;
+    use laravel::model::create;
+    use laravel::testing::prelude::*;
+    use wiremock::matchers::{method, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn successful_login_with_background_sync_off_clears_stored_credentials() -> Result<()> {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let portal = PortalConfig::from_env(&Env::from_iter([
+            ("CAMPUS_BASE_URL", base.as_str()),
+            ("CAMPUS_REQUEST_DELAY", "0"),
+            ("PORTAL_OWNER_KEY", "fixture-owner-key"),
+            ("CAMPUS_AUTO_RELOGIN", "true"),
+        ]));
+        let manager = PortalSessionManager::new(PortalClient::for_mock_server(portal.clone()));
+        let offline = OfflineAccess::new(portal, manager.clone(), None);
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<form method="post" action="?mod=loginact"><input name="txt_username"><input name="txt_password" type="password"></form>"#,
+            ))
+            .mount(&server).await;
+        Mock::given(method("POST"))
+            .and(query_param("mod", "loginact"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("Dashboard Mahasiswa")
+                    .insert_header("set-cookie", "sid=first; Path=/portal/"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("act", "dashboard"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<title>Dashboard Mahasiswa</title><a href="?mod=logout">Log out</a>"#,
+            ))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let app = crate::testing::configure()
+            .with_envs([
+                ("DB_CONNECTION", "sqlite"),
+                ("DATABASE_URL", "sqlite::memory:"),
+                ("PORTAL_OWNER_KEY", "fixture-owner-key"),
+            ])
+            .refresh_database()
+            .with_routing(|routing, _| {
+                routing.api(move |route| {
+                    route
+                        .post("/test-opt-out", login)
+                        .middleware(laravel::session::StartSession)
+                        .middleware(InjectAuth(Arc::new(Auth::new(manager))));
+                });
+            })
+            .create();
+        app.scope(async || {
+            let username = "202301001";
+            let account = create!(PortalOfflineAccount {
+                owner_hash: offline.owner_for_username(username),
+                password_hash: "fixture-hash",
+                credentials: Some(json!({"username": username, "password": "old-password"})),
+                user_info: json!({}),
+                background_sync_enabled_at: Some(laravel::now().timestamp()),
+                last_online_login_at: laravel::now().timestamp(),
+            }).await?;
+            app.post("/api/test-opt-out")
+                .json(json!({"username": username, "password": "new-password", "background_sync": false}))
+                .await.assert_ok();
+            let saved = PortalOfflineAccount::find(account.id).await?.unwrap();
+            assert!(saved.credentials.is_none());
+            assert!(saved.background_sync_enabled_at.is_none());
+            assert_eq!(saved.password_hash, "fixture-hash");
+            Ok(())
+        }).await
+    }
 }

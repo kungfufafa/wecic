@@ -124,6 +124,33 @@ fn owner_key(username: &str, secret: &str) -> String {
 }
 
 impl OfflineAccess {
+    pub(crate) async fn disable_background_sync(&self, username: &str) -> laravel::Result<()> {
+        if self.config.demo {
+            return Ok(());
+        }
+        let owner = self.adopt_owner(username).await;
+        if let Some(mut account) = PortalOfflineAccount::query()
+            .filter(PortalOfflineAccount::for_owner(&owner))
+            .first()
+            .await?
+        {
+            account
+                .update()
+                .background_sync_enabled_at(None::<Timestamp>)
+                .credentials(None::<Value>)
+                .credentials_rejected_at(None::<Timestamp>)
+                .await?;
+            cache::forget(&format!("portal_background_course_crawl_{}", account.id)).await?;
+        }
+        if let Some(token) = cache::get::<String>(&active_key(&owner)).await?
+            && let Some(session) = self.sessions.get_session(&token).await?
+            && self.owner_for_username(&session.username) == owner
+        {
+            self.sessions.forget_stored_credentials(&token).await?;
+        }
+        Ok(())
+    }
+
     pub fn enabled(&self) -> bool {
         self.config.archive.enabled && self.config.archive.offline_login && !self.config.demo
     }
