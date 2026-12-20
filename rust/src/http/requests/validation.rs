@@ -1,3 +1,4 @@
+use super::{date, mime};
 use laravel::http::{IntoResponse, Json, Method, Request, Response, UploadedFile};
 use regex::{Regex, RegexSet};
 use serde::de::DeserializeOwned;
@@ -255,9 +256,9 @@ pub trait FormRequest: DeserializeOwned + Sized {
                         "lte" => numeric(value)
                             .zip(numeric(other_value))
                             .is_some_and(|(a, b)| a <= b),
-                        "file" => file.is_some(),
+                        "file" => file.is_some_and(|f| f.path().is_file()),
                         "mimes" => file.is_some_and(|f| {
-                            allowed_mime(
+                            mime::allowed(
                                 f,
                                 if argument == "@upload_mimes" {
                                     context.notebook_upload_mimes
@@ -266,7 +267,14 @@ pub trait FormRequest: DeserializeOwned + Sized {
                                 },
                             )
                         }),
-                        "date" => text.is_some_and(valid_date),
+                        "date" => match value {
+                            Some(Value::String(text)) => date::valid(text),
+                            Some(Value::Number(number)) => {
+                                let text = number.to_string();
+                                date::valid(text.strip_suffix(".0").unwrap_or(&text))
+                            }
+                            _ => false,
+                        },
                         "url" => text.is_some_and(|v| {
                             reqwest::Url::parse(v)
                                 .is_ok_and(|url| url.scheme() == argument && url.host().is_some())
@@ -318,7 +326,9 @@ pub trait FormRequest: DeserializeOwned + Sized {
                     }
                 }
                 if !omit && let Some(value) = value {
-                    let value = if rules.contains(&"integer") {
+                    let value = if rules.contains(&"date") && value.is_number() {
+                        Value::Null
+                    } else if rules.contains(&"integer") {
                         integer(Some(value)).map_or_else(|| value.clone(), Value::from)
                     } else if rules.contains(&"numeric") {
                         numeric(Some(value)).map_or_else(|| value.clone(), Value::from)
@@ -760,58 +770,6 @@ fn matches_pattern(pattern: &str, value: &str) -> bool {
                 .expect("valid message wildcard")
         })
         .is_match(value)
-}
-
-fn allowed_mime(file: &UploadedFile, extensions: &str) -> bool {
-    let mime = file.content_type();
-    let allowed = |name| extensions.split(',').any(|ext| ext == name);
-    if file.client_extension().is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "phar"
-        )
-    }) {
-        return false;
-    }
-    match mime {
-        Some("application/pdf") => allowed("pdf"),
-        Some("application/zip") => allowed("zip"),
-        Some("application/vnd.rar" | "application/x-rar-compressed") => allowed("rar"),
-        Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document") => {
-            allowed("docx")
-        }
-        Some("application/vnd.openxmlformats-officedocument.presentationml.presentation") => {
-            allowed("pptx")
-        }
-        Some("image/png") => allowed("png"),
-        Some("image/jpeg") => allowed("jpg") || allowed("jpeg"),
-        Some("text/plain" | "text/markdown") => allowed("txt") || allowed("md"),
-        None if allowed("txt") || allowed("md") => std::fs::read_to_string(file.path())
-            .is_ok_and(|text| !text.is_empty() && !text.contains('\0')),
-        _ => false,
-    }
-}
-
-fn valid_date(s: &str) -> bool {
-    chrono::DateTime::parse_from_rfc3339(s).is_ok()
-        || [
-            "%Y-%m-%d %H:%M:%S%.f",
-            "%Y-%m-%d %H:%M",
-            "%Y-%m-%dT%H:%M:%S%.f",
-            "%Y-%m-%dT%H:%M",
-        ]
-        .iter()
-        .any(|format| chrono::NaiveDateTime::parse_from_str(s, format).is_ok())
-        || [
-            "%Y-%m-%d",
-            "%Y/%m/%d",
-            "%m/%d/%Y",
-            "%d-%m-%Y",
-            "%B %d, %Y",
-            "%d %B %Y",
-        ]
-        .iter()
-        .any(|format| chrono::NaiveDate::parse_from_str(s, format).is_ok())
 }
 
 fn default_message(

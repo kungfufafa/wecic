@@ -1,4 +1,5 @@
 use super::{FormErrors, FormRequest, Input, RequestContext, Uploads, hooks::*};
+use crate::{models::NotebookAiSetting, notebook::persistence::ai::AiSettings};
 use laravel::{http::UploadedFile, validation::Sometimes};
 
 #[laravel::input]
@@ -6,6 +7,15 @@ use laravel::{http::UploadedFile, validation::Sometimes};
 pub struct AddNotebookMeetingRequest {
     pub meeting_id: String,
     pub courses_id: String,
+}
+
+impl AddNotebookMeetingRequest {
+    pub fn meeting_params(&self) -> [(&'static str, &str); 2] {
+        [
+            ("meeting_id", &self.meeting_id),
+            ("courses_id", &self.courses_id),
+        ]
+    }
 }
 
 impl FormRequest for AddNotebookMeetingRequest {
@@ -38,6 +48,23 @@ pub struct AskNotebookRequest {
     pub question: String,
     pub source_ids: Option<Vec<i64>>,
     pub mode: Option<String>,
+}
+
+impl AskNotebookRequest {
+    pub fn question(&self) -> &str {
+        self.question.trim()
+    }
+
+    pub fn source_ids(&self) -> Vec<i64> {
+        unique(self.source_ids.as_deref().unwrap_or_default())
+    }
+
+    pub fn mode(&self) -> &str {
+        match self.mode.as_deref() {
+            Some(mode @ ("answer" | "tutor" | "ringkas")) => mode,
+            _ => "answer",
+        }
+    }
 }
 
 impl FormRequest for AskNotebookRequest {
@@ -77,6 +104,24 @@ pub struct FeedbackNotebookRequest {
     pub answer: String,
     pub mode: String,
     pub source_ids: Option<Vec<i64>>,
+}
+
+impl FeedbackNotebookRequest {
+    pub fn prompt(&self) -> &str {
+        self.prompt.trim()
+    }
+
+    pub fn answer(&self) -> &str {
+        self.answer.trim()
+    }
+
+    pub fn mode(&self) -> &str {
+        &self.mode
+    }
+
+    pub fn source_ids(&self) -> Vec<i64> {
+        unique(self.source_ids.as_deref().unwrap_or_default())
+    }
 }
 
 impl FormRequest for FeedbackNotebookRequest {
@@ -128,6 +173,12 @@ pub struct ImportNotebookReviewCardsRequest {
     pub only_missed: Option<bool>,
 }
 
+impl ImportNotebookReviewCardsRequest {
+    pub fn only_missed(&self) -> bool {
+        self.only_missed.unwrap_or_default()
+    }
+}
+
 impl FormRequest for ImportNotebookReviewCardsRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] =
         &[("only_missed", &["sometimes", "boolean"])];
@@ -142,6 +193,12 @@ impl FormRequest for ImportNotebookReviewCardsRequest {
 pub struct NotebookAiConsentGrantRequest {
     pub accept: bool,
     pub consent_key: Option<String>,
+}
+
+impl NotebookAiConsentGrantRequest {
+    pub fn shown_consent_key(&self) -> Option<&str> {
+        self.consent_key.as_deref().filter(|key| !key.is_empty())
+    }
 }
 
 impl FormRequest for NotebookAiConsentGrantRequest {
@@ -178,6 +235,12 @@ pub struct NotebookReviewQueueRequest {
     pub limit: Option<i64>,
 }
 
+impl NotebookReviewQueueRequest {
+    pub fn limit(&self) -> i64 {
+        self.limit.unwrap_or(50)
+    }
+}
+
 impl FormRequest for NotebookReviewQueueRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] =
         &[("limit", &["nullable", "integer", "min:1", "max:100"])];
@@ -194,6 +257,20 @@ pub struct NotebookSourceChunksRequest {
     pub around: Option<i64>,
     pub message: Option<i64>,
     pub n: Option<i64>,
+}
+
+impl NotebookSourceChunksRequest {
+    pub fn around(&self) -> Option<i64> {
+        self.around
+    }
+
+    pub fn cited_message_id(&self) -> Option<i64> {
+        self.message
+    }
+
+    pub fn citation_number(&self) -> Option<i64> {
+        self.n
+    }
 }
 
 impl FormRequest for NotebookSourceChunksRequest {
@@ -242,6 +319,38 @@ pub struct NotebookStudioRequest {
     pub focus: Option<String>,
     pub options: Option<NotebookStudioOptions>,
     pub practice: Option<NotebookStudioPractice>,
+}
+
+impl NotebookStudioRequest {
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    pub fn source_ids(&self) -> Vec<i64> {
+        unique(self.source_ids.as_deref().unwrap_or_default())
+    }
+
+    pub fn focus(&self) -> Option<&str> {
+        trimmed(self.focus.as_deref())
+    }
+
+    pub fn options(&self) -> NotebookStudioOptions {
+        NotebookStudioOptions {
+            count: self.options.as_ref().and_then(|options| options.count),
+            difficulty: self
+                .options
+                .as_ref()
+                .and_then(|options| options.difficulty.clone()),
+        }
+    }
+
+    pub fn practice(&self) -> Option<NotebookStudioPractice> {
+        let practice = self.practice.as_ref()?;
+        Some(NotebookStudioPractice {
+            message_id: Some(practice.message_id.unwrap_or_default()),
+            missed: Some(unique(practice.missed.as_deref().unwrap_or_default())),
+        })
+    }
 }
 
 impl FormRequest for NotebookStudioRequest {
@@ -370,6 +479,12 @@ pub struct ReviewNotebookCardRequest {
     pub grade: String,
 }
 
+impl ReviewNotebookCardRequest {
+    pub fn grade(&self) -> &str {
+        &self.grade
+    }
+}
+
 impl FormRequest for ReviewNotebookCardRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] =
         &[("grade", &["required", "string", "in:lagi,sulit,bisa,mudah"])];
@@ -387,6 +502,12 @@ impl FormRequest for ReviewNotebookCardRequest {
 #[validate(form = "default")]
 pub struct StoreCourseNotebookRequest {
     pub course_key: String,
+}
+
+impl StoreCourseNotebookRequest {
+    pub fn course_key(&self) -> &str {
+        &self.course_key
+    }
 }
 
 impl FormRequest for StoreCourseNotebookRequest {
@@ -407,6 +528,16 @@ impl FormRequest for StoreCourseNotebookRequest {
 pub struct StoreNotebookNoteRequest {
     pub content: Option<String>,
     pub from_message_id: Option<i64>,
+}
+
+impl StoreNotebookNoteRequest {
+    pub fn content(&self) -> Option<&str> {
+        self.content.as_deref()
+    }
+
+    pub fn from_message_id(&self) -> Option<i64> {
+        self.from_message_id
+    }
 }
 
 impl FormRequest for StoreNotebookNoteRequest {
@@ -451,6 +582,12 @@ pub struct StoreNotebookSourceRequest {
     pub file: Option<UploadedFile>,
     pub title: Option<String>,
     pub content: Option<String>,
+}
+
+impl StoreNotebookSourceRequest {
+    pub fn archived_file_ids(&self) -> Vec<i64> {
+        unique(self.archived_file_ids.as_deref().unwrap_or_default())
+    }
 }
 
 impl FormRequest for StoreNotebookSourceRequest {
@@ -531,6 +668,62 @@ pub struct UpdateNotebookAiSettingsRequest {
     pub clear_gemini_api_key: Option<bool>,
     pub clear_anthropic_api_key: Option<bool>,
     pub clear_openai_api_key: Option<bool>,
+}
+
+impl UpdateNotebookAiSettingsRequest {
+    pub fn attributes_for(&self, saved: Option<&NotebookAiSetting>) -> AiSettings {
+        fn field(patch: &Sometimes<Option<String>>, existing: Option<&str>) -> Option<String> {
+            patch
+                .present()
+                .map_or(existing, |value| trimmed(value.as_deref()))
+                .map(str::to_owned)
+        }
+        fn api_key(
+            clear: Option<bool>,
+            patch: Option<&str>,
+            existing: Option<&str>,
+        ) -> Option<String> {
+            (!clear.unwrap_or_default())
+                .then(|| trimmed(patch).or_else(|| existing.filter(|key| !key.trim().is_empty())))
+                .flatten()
+                .map(str::to_owned)
+        }
+        AiSettings {
+            provider: field(
+                &self.provider,
+                saved.and_then(|value| value.provider.as_deref()),
+            ),
+            openai_base_url: field(
+                &self.openai_base_url,
+                saved.and_then(|value| value.openai_base_url.as_deref()),
+            ),
+            openai_model: field(
+                &self.openai_model,
+                saved.and_then(|value| value.openai_model.as_deref()),
+            ),
+            gemini_api_key: api_key(
+                self.clear_gemini_api_key,
+                self.gemini_api_key.as_deref(),
+                saved
+                    .and_then(|value| value.gemini_api_key.as_ref())
+                    .map(AsRef::<str>::as_ref),
+            ),
+            anthropic_api_key: api_key(
+                self.clear_anthropic_api_key,
+                self.anthropic_api_key.as_deref(),
+                saved
+                    .and_then(|value| value.anthropic_api_key.as_ref())
+                    .map(AsRef::<str>::as_ref),
+            ),
+            openai_api_key: api_key(
+                self.clear_openai_api_key,
+                self.openai_api_key.as_deref(),
+                saved
+                    .and_then(|value| value.openai_api_key.as_ref())
+                    .map(AsRef::<str>::as_ref),
+            ),
+        }
+    }
 }
 
 impl FormRequest for UpdateNotebookAiSettingsRequest {
@@ -630,6 +823,27 @@ pub struct UpdateNotebookMessageRequest {
     pub pinned: Option<bool>,
     pub content: Sometimes<Option<String>>,
     pub practice: Option<NotebookMessagePractice>,
+}
+
+impl UpdateNotebookMessageRequest {
+    pub fn has_pinned(&self) -> bool {
+        self.pinned.is_some()
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.content.is_missing()
+    }
+
+    pub fn content(&self) -> &str {
+        self.content
+            .present()
+            .and_then(Option::as_deref)
+            .unwrap_or_default()
+    }
+
+    pub fn practice(&self) -> Option<&NotebookMessagePractice> {
+        self.practice.as_ref()
+    }
 }
 
 impl FormRequest for UpdateNotebookMessageRequest {
@@ -768,6 +982,20 @@ pub struct UpdateNotebookRequest {
     pub context_source_ids: Sometimes<Option<Vec<i64>>>,
 }
 
+impl UpdateNotebookRequest {
+    pub fn has_title(&self) -> bool {
+        self.title.is_some()
+    }
+
+    pub fn has_context_source_ids(&self) -> bool {
+        !self.context_source_ids.is_missing()
+    }
+
+    pub fn context_source_ids(&self) -> Option<&[i64]> {
+        self.context_source_ids.present().and_then(Option::as_deref)
+    }
+}
+
 impl FormRequest for UpdateNotebookRequest {
     const RULES: &'static [(&'static str, &'static [&'static str])] = &[
         (
@@ -804,6 +1032,22 @@ pub struct UpdateNotebookReviewCardRequest {
     pub front: Option<String>,
     pub back: Option<String>,
     pub suspended: Option<bool>,
+}
+
+impl UpdateNotebookReviewCardRequest {
+    pub fn changes(&self) -> Input {
+        let mut changes = Input::new();
+        if let Some(front) = &self.front {
+            changes.insert("front".into(), front.trim().into());
+        }
+        if let Some(back) = &self.back {
+            changes.insert("back".into(), back.trim().into());
+        }
+        if let Some(suspended) = self.suspended {
+            changes.insert("suspended".into(), suspended.into());
+        }
+        changes
+    }
 }
 
 impl FormRequest for UpdateNotebookReviewCardRequest {

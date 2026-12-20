@@ -572,6 +572,7 @@ fn upload_app() -> Application {
                 route.post("/validate-assignment", assignment);
                 route.post("/validate-exam", exam);
                 route.post("/validate-source", source_upload);
+                route.post("/validate-source-base", source_upload_base);
                 route.get("/validate-parameters", parameters);
             });
         })
@@ -605,6 +606,28 @@ async fn portal_parameters_validate_query_input(app: Application) {
 async fn assignment(request: Request) -> Result<Json<Value>, Response> {
     let form =
         SipandaiAssignmentUploadRequest::from_http(request, RequestContext::default()).await?;
+    assert_eq!(
+        form.attachment().size(),
+        form.attachment.as_ref().unwrap().size()
+    );
+    assert_eq!(form.form_values(), *form.form_values.as_ref().unwrap());
+    if form.deadline.is_some() {
+        assert_eq!(
+            (
+                form.course_id(),
+                form.discussion_id(),
+                form.meeting_id(),
+                form.meeting_number()
+            ),
+            (4, 8, 0, 2)
+        );
+        assert!(form.has_direct_assignment_payload() && !form.has_meeting_context());
+        assert!(form.allow_closed());
+        assert_eq!(
+            form.deadline().unwrap().datetime().to_string(),
+            "2024-02-29T00:00:00"
+        );
+    }
     Ok(Json(
         json!({"values":form.form_values,"size":form.attachment.unwrap().size()}),
     ))
@@ -612,6 +635,14 @@ async fn assignment(request: Request) -> Result<Json<Value>, Response> {
 
 async fn exam(request: Request) -> Result<Json<Value>, Response> {
     let form = SipandaiExamUploadRequest::from_http(request, RequestContext::default()).await?;
+    assert_eq!(
+        form.attachment().size(),
+        form.attachment.as_ref().unwrap().size()
+    );
+    assert_eq!(form.form_values(), *form.form_values.as_ref().unwrap());
+    if form.deadline.is_some() {
+        assert!(form.deadline().is_some());
+    }
     Ok(Json(
         json!({"values":form.form_values,"size":form.attachment.unwrap().size()}),
     ))
@@ -696,4 +727,516 @@ async fn notebook_upload_applies_reader_after_base_validation(app: Application) 
         response.json()["errors"]["file"],
         json!(["Model tidak dapat membaca berkas."])
     );
+}
+
+#[laravel::test(app = upload_app)]
+async fn date_rule_matches_php_calendar_and_parser_edges(_app: Application) {
+    let ctx = RequestContext::default();
+    for (expected, strings) in [
+        (
+            true,
+            &[
+                "2024-02-29",
+                "2024/2/29",
+                "29.02.2024",
+                "1/2/24",
+                "2024-02",
+                "20240229",
+                "2024-W01",
+                "2024W017",
+                "2024-W01-0",
+                "2021-W53-7",
+                "2024031",
+                "2024-001",
+                "2024-01-01 24:59:60",
+                "2024-01-01 12:34:60",
+                "2024-01-01 9:5",
+                "2024-01-01 0905",
+                "2024-01-01 12 pm",
+                "2024-01-01T09",
+                "2024-01-02t00:00:00z",
+                "2024-01-01T00:00:00.123456789Z",
+                "2024-01-02 GMT+5",
+                "2025-12-01 12:00 Europe/Paris",
+                "2024-01-01 -00:30",
+                "2024-01-02 UTC",
+                "2024-01-02Z",
+                "2nd January 2024",
+                "Jan. 2, 2024",
+                "1 Dec 25",
+                "Jan 2024",
+                "2-Jan-2024",
+                "Mon, 2 Jan 2006 15:04:05 GMT",
+                "2024-01-02 next Monday",
+                "next Monday 2024-01-02",
+                "2024-01-02 tomorrow",
+                "2024-01-01 last day of next month",
+                "2024-01-01 +1 month -2 days",
+                "2024-01-01 +1 day ago",
+                "2024-01-01 noon",
+                "+32767-01-01",
+            ][..],
+        ),
+        (
+            false,
+            &[
+                "2025-02-29",
+                "2024-01-32",
+                "2024-02-00",
+                "2024-01-01 12:60",
+                "2024-W00-1",
+                "2024-W54-1",
+                "2025335",
+                "202402",
+                "29/2/2024",
+                "2024/02",
+                "2024.02.29",
+                "2024-01-02 +2500",
+                "2024-01-01 +05:99",
+                "2024-01-02 GMT+25:00",
+                "2024-01-01 bogus",
+                "0000-01-01",
+                "+32768-01-01",
+                "Jan 2",
+                "tomorrow",
+                "now",
+            ][..],
+        ),
+    ] {
+        for deadline in strings {
+            let result = SipandaiAttendanceRequest::validate_json(
+                input(json!({"courseid":1, "modulesid":2, "kode":"1", "deadline":deadline})),
+                &ctx,
+            );
+            assert_eq!(result.is_ok(), expected, "{deadline}: {:?}", result.err());
+        }
+    }
+    for deadline in [json!(20240229), json!(20240229.0), json!(null)] {
+        let form = valid::<SipandaiAttendanceRequest>(
+            json!({"courseid":1, "modulesid":2, "kode":"1", "deadline":deadline}),
+            &ctx,
+        );
+        assert!(form.deadline().is_none());
+    }
+    for deadline in [json!(true), json!([2024, 1, 1])] {
+        let errors = invalid::<SipandaiAttendanceRequest>(
+            json!({"courseid":1, "modulesid":2, "kode":"1", "deadline":deadline}),
+            &ctx,
+        );
+        assert_eq!(
+            errors.errors["deadline"],
+            ["Parameter deadline harus berupa tanggal yang valid."]
+        );
+    }
+}
+
+#[laravel::test(app = upload_app)]
+async fn attendance_accessors_normalize_deadline_and_filter_form_values(_app: Application) {
+    let ctx = RequestContext::default();
+    let form = valid::<SipandaiAttendanceRequest>(
+        json!({
+            "course_id":"11", "discussion_id":"12", "meeting_number":"3", "kode":"A3",
+            "deadline":"2024-01-01 24:01", "form_values":{"keep":"0","drop":"","null":null}
+        }),
+        &ctx,
+    );
+    assert!(form.has_direct_attendance_payload());
+    assert!(!form.has_shortcut_context());
+    assert_eq!(
+        (
+            form.course_id(),
+            form.discussion_id(),
+            form.meeting_number()
+        ),
+        (11, 12, Some(3))
+    );
+    assert_eq!(form.form_values(), input(json!({"keep":"0"})));
+    let zone = jiff::tz::TimeZone::get("Asia/Jakarta").unwrap();
+    let utc = jiff::tz::TimeZone::UTC;
+    let deadline = form.deadline().unwrap();
+    assert_eq!(deadline.datetime().to_string(), "2024-01-02T00:01:00");
+    assert_eq!(deadline.time_zone(), &zone);
+    assert_eq!(form.deadline_in(&utc).unwrap().offset().seconds(), 0);
+
+    for (input_date, local, offset) in [
+        ("2024-01-02 next Monday", "2024-01-08T00:00:00", 25200),
+        (
+            "2024-01-01 last day of next month",
+            "2024-02-29T00:00:00",
+            25200,
+        ),
+        ("2024-W01-0", "2023-12-31T00:00:00", 25200),
+        ("2025-12-01 12:00 Europe/Paris", "2025-12-01T12:00:00", 3600),
+        ("2024-01-01 -00:30", "2024-01-01T00:00:00", -1800),
+    ] {
+        let deadline = super::date::deadline(Some(input_date), &zone).unwrap();
+        assert_eq!(deadline.datetime().to_string(), local);
+        assert_eq!(deadline.offset().seconds(), offset);
+    }
+    let form = valid::<SipandaiAttendanceRequest>(
+        json!({
+            "shortcut_context":{"class_id":1,"dosen_id":2,"course_id":3}, "kode":"A3"
+        }),
+        &ctx,
+    );
+    assert!(form.has_shortcut_context());
+    assert!(!form.has_direct_attendance_payload());
+    assert_eq!(
+        (
+            form.course_id(),
+            form.discussion_id(),
+            form.meeting_number()
+        ),
+        (0, 0, None)
+    );
+    assert_eq!(form.shortcut_context().unwrap().course_id, Some(3));
+}
+
+async fn source_upload_base(request: Request) -> impl IntoResponse {
+    let mimes = match request.uri().query() {
+        Some("markdown") => "md",
+        Some("jpeg") => "jpeg",
+        _ => RequestContext::default().notebook_upload_mimes,
+    };
+    let validate = |_: &laravel::http::UploadedFile| None;
+    StoreNotebookSourceRequest::from_http(
+        request,
+        RequestContext {
+            notebook_upload_mimes: mimes,
+            max_notebook_upload_kb: 1,
+            validate_notebook_upload: Some(&validate),
+            ..Default::default()
+        },
+    )
+    .await
+    .map(|_| Json(json!({"uploaded":true})))
+}
+
+fn zip_fixture(names: &[&str]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in names {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"abc").unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[laravel::test(app = upload_app)]
+async fn notebook_mimes_use_content_and_first_symfony_extension(app: Application) {
+    for (name, bytes, valid) in [
+        ("unrelated.bin", b"leading bytes\n%PDF-1.7\n".to_vec(), true),
+        ("photo.txt", b"\xff\xd8\xff\xe0".to_vec(), true),
+        ("image.bin", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(), true),
+        ("fake.png", b"\x89PNG\r\n\x1a\n".to_vec(), false),
+        ("readme.md", b"# Heading\nSome text\n".to_vec(), true),
+        ("utf16.txt", b"\xff\xfeH\0i\0".to_vec(), true),
+        ("document.txt", b"{\"valid\": true}".to_vec(), false),
+        (
+            "document.txt",
+            b"<?xml version=\"1.0\"?><root/>".to_vec(),
+            false,
+        ),
+        ("document.txt", b"#!/bin/sh\necho test\n".to_vec(), false),
+        (
+            "document.txt",
+            b"<!doctype html><html></html>".to_vec(),
+            false,
+        ),
+        ("document.txt", b"a,b,c\n1,2,3\n4,5,6\n".to_vec(), false),
+        ("empty.txt", Vec::new(), false),
+        ("word.bin", zip_fixture(&["word/document.xml"]), true),
+        (
+            "slides.bin",
+            zip_fixture(&["[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"]),
+            true,
+        ),
+        (
+            "word.docx",
+            zip_fixture(&["[Content_Types].xml", "word/document.xml"]),
+            false,
+        ),
+        ("word.docx", zip_fixture(&["note.txt"]), false),
+        ("file.php8 ", b"%PDF-1.7\n".to_vec(), false),
+        (".phar", b"%PDF-1.7\n".to_vec(), false),
+        ("file.PHTML", b"%PDF-1.7\n".to_vec(), false),
+    ] {
+        let response = app
+            .post("/api/validate-source-base")
+            .form([("type", "upload")])
+            .attach(
+                "file",
+                Attachment::from_data(bytes, name).mime("application/pdf"),
+            )
+            .await;
+        if valid {
+            response.assert_ok();
+        } else {
+            response.assert_status(422);
+            assert_eq!(
+                response.json()["errors"]["file"],
+                json!(["Format berkas harus PDF, DOCX, PPTX, TXT, MD, PNG, atau JPG."]),
+                "{name}"
+            );
+        }
+    }
+    let markdown = app
+        .post("/api/validate-source-base?markdown")
+        .form([("type", "upload")])
+        .attach(
+            "file",
+            Attachment::from_data("# Heading\nSome text", "readme.md").mime("text/markdown"),
+        )
+        .await;
+    markdown.assert_status(422);
+    app.post("/api/validate-source-base?jpeg")
+        .form([("type", "upload")])
+        .attach(
+            "file",
+            Attachment::from_data(b"\xff\xd8\xff\xe0".as_slice(), "photo.bin"),
+        )
+        .await
+        .assert_ok();
+}
+
+#[laravel::test(app = upload_app)]
+async fn upload_rules_validate_archives_types_and_exact_kib_thresholds(app: Application) {
+    app.post("/api/validate-assignment")
+        .form([
+            ("course_id", "4"),
+            ("discussion_id", "8"),
+            ("meeting_number", "2"),
+            ("allow_closed", "1"),
+            ("deadline", "20240229"),
+        ])
+        .attach(
+            "attachment",
+            Attachment::from_data(b"%PDF-1.7\n".as_slice(), "upload.bin"),
+        )
+        .await
+        .assert_ok();
+    for (bytes, valid) in [
+        (zip_fixture(&[]), true),
+        (zip_fixture(&["note.txt"]), true),
+        (b"Rar!\x1a\x07\x00".to_vec(), true),
+        (b"Rar!\x1a\x07\x01\x00".to_vec(), true),
+        (b"PK\x03\x04".to_vec(), false),
+        (zip_fixture(&["word/document.xml"]), false),
+    ] {
+        let response = app
+            .post("/api/validate-exam")
+            .form([("id", "4")])
+            .attach("attachment", Attachment::from_data(bytes, "upload.pdf"))
+            .await;
+        if valid {
+            response.assert_ok();
+        } else {
+            response.assert_status(422);
+            assert_eq!(
+                response.json()["errors"]["attachment"],
+                json!(["File ujian harus berupa PDF, ZIP, atau RAR."])
+            );
+        }
+    }
+    for (size, passed) in [(1024, true), (1025, false)] {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        pdf.resize(size, b'a');
+        let response = app
+            .post("/api/validate-source-base")
+            .form([("type", "upload")])
+            .attach("file", Attachment::from_data(pdf, "upload"))
+            .await;
+        if passed {
+            response.assert_ok();
+        } else {
+            response.assert_status(422);
+            assert!(
+                response.json()["errors"]["file"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("maksimal")
+            );
+        }
+    }
+    let errors = invalid::<SipandaiAssignmentUploadRequest>(
+        json!({"course_id":4,"meeting_id":2,"attachment":"not a file"}),
+        &RequestContext::default(),
+    );
+    assert!(errors.errors["attachment"].contains(&"Lampiran tugas tidak valid.".into()));
+}
+
+#[laravel::test(app = upload_app)]
+async fn notebook_accessors_apply_defaults_uniqueness_and_presence(_app: Application) {
+    let ctx = RequestContext::default();
+    let request = valid::<AskNotebookRequest>(
+        json!({"question":" Example? ", "source_ids":[3,"2",3]}),
+        &ctx,
+    );
+    assert_eq!(
+        (request.question(), request.mode(), request.source_ids()),
+        ("Example?", "answer", vec![3, 2])
+    );
+    let request =
+        valid::<AskNotebookRequest>(json!({"question":"Example?", "mode":"ringkas"}), &ctx);
+    assert_eq!(
+        (request.mode(), request.source_ids()),
+        ("ringkas", Vec::new())
+    );
+    let request = valid::<FeedbackNotebookRequest>(
+        json!({"prompt":" Example? ", "answer":" A detailed answer is given. ", "mode":"practice_answer", "source_ids":[2,2]}),
+        &ctx,
+    );
+    assert_eq!(
+        (
+            request.prompt(),
+            request.answer(),
+            request.mode(),
+            request.source_ids()
+        ),
+        (
+            "Example?",
+            "A detailed answer is given.",
+            "practice_answer",
+            vec![2]
+        )
+    );
+    let request = valid::<NotebookStudioRequest>(
+        json!({
+            "kind":"quiz","focus":" General ","options":{"count":"5","difficulty":"dasar"},
+            "practice":{"message_id":8,"missed":[2,1]},"source_ids":[4,4]
+        }),
+        &ctx,
+    );
+    assert_eq!(
+        (request.kind(), request.focus(), request.source_ids()),
+        ("quiz", Some("General"), vec![4])
+    );
+    assert_eq!(request.options().count, Some(5));
+    let practice = request.practice().unwrap();
+    assert_eq!(
+        (practice.message_id, practice.missed),
+        (Some(8), Some(vec![2, 1]))
+    );
+    let request = valid::<NotebookStudioRequest>(json!({"kind":"summary"}), &ctx);
+    assert!(request.options().count.is_none() && request.practice().is_none());
+    let request = valid::<StoreNotebookSourceRequest>(
+        json!({"type":"archived_file","archived_file_ids":[4,"3",4]}),
+        &ctx,
+    );
+    assert_eq!(request.archived_file_ids(), vec![4, 3]);
+    let request = valid::<UpdateNotebookMessageRequest>(
+        json!({"content":null,"pinned":"0","practice":{"choices":[null,"0"],"flagged":[1]}}),
+        &ctx,
+    );
+    assert!(request.has_pinned() && request.has_content());
+    assert_eq!(request.content(), "");
+    assert_eq!(
+        request.practice().unwrap().choices,
+        Some(vec![None, Some(0)])
+    );
+    let request = valid::<UpdateNotebookRequest>(json!({"context_source_ids":null}), &ctx);
+    assert!(request.has_context_source_ids() && !request.has_title());
+    assert_eq!(request.context_source_ids(), None);
+    let request =
+        valid::<UpdateNotebookRequest>(json!({"title":"Hi","context_source_ids":["2"]}), &ctx);
+    assert!(request.has_title());
+    assert_eq!(request.context_source_ids(), Some([2].as_slice()));
+    let request =
+        valid::<UpdateNotebookReviewCardRequest>(json!({"back":" Answer ", "suspended":"0"}), &ctx);
+    assert_eq!(
+        request.changes(),
+        input(json!({"back":"Answer","suspended":false}))
+    );
+    assert_eq!(
+        valid::<NotebookReviewQueueRequest>(json!({}), &ctx).limit(),
+        50
+    );
+}
+
+#[laravel::test(app = upload_app)]
+async fn portal_accessors_apply_casts_and_defaults(_app: Application) {
+    let ctx = RequestContext::default();
+    let request = valid::<PortalNotificationIndexRequest>(json!({"unread":"1","before":"2"}), &ctx);
+    assert!(request.unread_only());
+    assert_eq!(
+        (
+            request.before(),
+            request.limit(),
+            request.limit_with_default(24)
+        ),
+        (Some(2), 30, 24)
+    );
+    let request = valid::<PortalNotificationReadRequest>(json!({"ids":[4,3,"4"],"up_to":8}), &ctx);
+    assert_eq!(
+        (request.ids(), request.up_to()),
+        (Some(vec![4, 3]), Some(8))
+    );
+    assert!(
+        valid::<PortalNotificationReadRequest>(json!({"all":"on","ids":[2]}), &ctx)
+            .ids()
+            .is_none()
+    );
+    let request =
+        valid::<PortalThesisSearchRequest>(json!({"q":" Thesis ","similar_to":" Title "}), &ctx);
+    assert_eq!(request.similar_to(), Some("Title"));
+    assert_eq!(
+        request.filters(),
+        json!({
+            "q":"Thesis","prodi":null,"ta":null,"pembimbing":null,"sort":null,"page":1,"per_page":20
+        })
+    );
+    let request =
+        valid::<PortalTranscriptRequest>(json!({"target_ipk":"3.5","next_sks":"21"}), &ctx);
+    assert_eq!(
+        request.simulation(),
+        Some(TranscriptSimulation {
+            target_ipk: 3.5,
+            next_sks: 21
+        })
+    );
+    assert!(
+        valid::<PortalTranscriptRequest>(json!({}), &ctx)
+            .simulation()
+            .is_none()
+    );
+    let ctx = RequestContext {
+        has_campus_session_token: true,
+        refreshable_domains: &["profile", "class"],
+        ..ctx
+    };
+    let request =
+        valid::<PortalRefreshRequest>(json!({"domains":["class","profile","class"]}), &ctx);
+    assert_eq!(request.domains(), ["class", "profile"]);
+}
+
+#[laravel::test(app = upload_app)]
+async fn ai_settings_accessor_layers_saved_values_and_explicit_clears(_app: Application) {
+    let saved = crate::models::NotebookAiSetting {
+        id: 1,
+        owner_hash: String::new(),
+        provider: Some("gemini".into()),
+        gemini_api_key: None,
+        anthropic_api_key: None,
+        openai_api_key: None,
+        openai_base_url: Some("https://example.net/v1".into()),
+        openai_model: Some("old-model".into()),
+        created_at: None,
+        updated_at: None,
+        __connection: Default::default(),
+    };
+    let form = valid::<UpdateNotebookAiSettingsRequest>(
+        json!({
+            "openai_base_url":null, "clear_openai_api_key":"1",
+            "openai_api_key":"discarded", "anthropic_api_key":" replacement "
+        }),
+        &RequestContext::default(),
+    );
+    let merged = form.attributes_for(Some(&saved));
+    assert_eq!(merged.provider.as_deref(), Some("gemini"));
+    assert_eq!(merged.openai_model.as_deref(), Some("old-model"));
+    assert!(merged.openai_base_url.is_none());
+    assert!(merged.openai_api_key.is_none());
+    assert_eq!(merged.anthropic_api_key.as_deref(), Some("replacement"));
+    assert!(form.attributes_for(None).provider.is_none());
 }
