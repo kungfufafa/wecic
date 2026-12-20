@@ -70,6 +70,7 @@ async fn final_schema_creates_all_application_tables(_app: Application) -> larav
             "portal_offline_accounts",
             "portal_outbox_items",
             "portal_push_tokens",
+            "rust_failed_jobs",
             "sessions",
             "users",
         ]
@@ -119,11 +120,41 @@ async fn final_schema_creates_all_application_tables(_app: Application) -> larav
 #[laravel::test(app = app)]
 async fn baseline_preserves_a_migrated_database(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
+    db::default_connection()?
+        .schema()
+        .drop("rust_failed_jobs")
+        .await?;
     db::query!("DELETE FROM migrations").delete().await?;
     db::query!("INSERT INTO migrations (migration, batch) VALUES ('0001_01_01_000000_create_users_table', 1)").insert().await?;
     app.command("migrate").await.assert_successful();
     assert!(User::find(user.id).await?.is_some());
-    assert_eq!(db::table("migrations").count().await?, 2);
+    assert_eq!(db::table("migrations").count().await?, 3);
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn queue_failed_uses_rust_table_without_touching_php_failures(
+    app: Application,
+) -> laravel::Result<()> {
+    let php_id = "ee5dd70d-952d-4ae9-823a-a56b2a383fba";
+    let rust_id = "3ffa732a-d23c-44fe-9a20-b9500d370659";
+    let payload = "{}";
+    db::query!("INSERT INTO failed_jobs (uuid, connection, queue, payload, exception) VALUES ({php_id}, 'redis', 'php-queue', {payload}, 'php failure')")
+        .insert()
+        .await?;
+    let failed_at = laravel::now().timestamp();
+    db::query!("INSERT INTO rust_failed_jobs (job_id, connection, queue, payload, error, failed_at) VALUES ({rust_id}, 'redis', 'rust-queue', {payload}, 'rust failure', {failed_at})")
+        .insert()
+        .await?;
+    app.command("queue:failed")
+        .await
+        .assert_successful()
+        .assert_output_contains("redis:rust-queue");
+    app.command(&format!("queue:forget {rust_id}"))
+        .await
+        .assert_successful();
+    assert_eq!(db::table("rust_failed_jobs").count().await?, 0);
+    assert_eq!(db::table("failed_jobs").count().await?, 1);
     Ok(())
 }
 
