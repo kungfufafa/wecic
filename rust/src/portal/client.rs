@@ -1,4 +1,5 @@
 use super::cookies::PortalCookies;
+use super::login_html::LoginHtml;
 use super::{PortalError, PortalUrlGuard};
 use crate::config::portal::PortalConfig;
 use regex::Regex;
@@ -329,17 +330,17 @@ struct LoginForm {
 }
 
 fn login_form(html: &str, username: &str, password: &str) -> Result<LoginForm, PortalError> {
-    let doc = Html::parse_document(html);
+    let page = LoginHtml::parse(html);
     if html.trim().is_empty()
         || ["error", "not found", "404"]
             .iter()
-            .any(|value| title(&doc).contains(value))
+            .any(|value| title(&page.document).contains(value))
     {
         return Err(PortalError::LoginUnconfirmed);
     }
     let forms = Selector::parse("form").unwrap();
     let inputs = Selector::parse("input").unwrap();
-    let forms = doc.select(&forms).collect::<Vec<_>>();
+    let forms = page.document.select(&forms).collect::<Vec<_>>();
     let form = forms
         .iter()
         .copied()
@@ -350,7 +351,8 @@ fn login_form(html: &str, username: &str, password: &str) -> Result<LoginForm, P
         })
         .or_else(|| {
             forms.iter().copied().find(|form| {
-                form_inputs(&doc, *form, &inputs).any(|input| input_type(input, "password"))
+                page.inputs(*form, &inputs)
+                    .any(|input| input_type(input, "password"))
             })
         })
         .or_else(|| forms.first().copied())
@@ -358,7 +360,7 @@ fn login_form(html: &str, username: &str, password: &str) -> Result<LoginForm, P
     let mut fields = BTreeMap::new();
     let mut user_field = None;
     let mut password_found = false;
-    for input in form_inputs(&doc, form, &inputs) {
+    for input in page.inputs(form, &inputs) {
         let value = input.value();
         let Some(name) = value.attr("name").filter(|name| !name.is_empty()) else {
             continue;
@@ -384,54 +386,6 @@ fn login_form(html: &str, username: &str, password: &str) -> Result<LoginForm, P
         action: form.value().attr("action").unwrap_or_default().to_owned(),
         fields,
     })
-}
-
-fn form_inputs<'a>(
-    doc: &'a Html,
-    form: ElementRef<'a>,
-    inputs: &'a Selector,
-) -> impl Iterator<Item = ElementRef<'a>> {
-    let id = form.value().id();
-    let table_inputs = table_form_inputs(form, inputs);
-    doc.select(inputs).filter(move |input| {
-        if let Some(owner) = input.value().attr("form") {
-            return id == Some(owner);
-        }
-        let owner = input
-            .ancestors()
-            .filter_map(ElementRef::wrap)
-            .find(|parent| parent.value().name() == "form");
-        owner == Some(form) || (owner.is_none() && table_inputs.contains(input))
-    })
-}
-
-fn table_form_inputs<'a>(form: ElementRef<'a>, inputs: &Selector) -> Vec<ElementRef<'a>> {
-    let table_parent = form
-        .parent()
-        .and_then(ElementRef::wrap)
-        .is_some_and(|parent| {
-            matches!(
-                parent.value().name(),
-                "table" | "tbody" | "thead" | "tfoot" | "tr"
-            )
-        });
-    if !table_parent || form.child_elements().next().is_some() {
-        return Vec::new();
-    }
-    let Some(table) = form
-        .ancestors()
-        .filter_map(ElementRef::wrap)
-        .find(|element| element.value().name() == "table")
-    else {
-        return Vec::new();
-    };
-    table
-        .descendent_elements()
-        .skip_while(|element| *element != form)
-        .skip(1)
-        .take_while(|element| element.value().name() != "form")
-        .filter(|element| inputs.matches(element))
-        .collect()
 }
 
 fn input_type(input: ElementRef<'_>, kind: &str) -> bool {

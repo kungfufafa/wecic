@@ -4712,6 +4712,7 @@ dependencies = [
  "cookie_store",
  "hex",
  "html-escape",
+ "html5ever",
  "jiff",
  "laravel-rust",
  "percent-encoding",

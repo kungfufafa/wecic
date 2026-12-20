@@ -22,6 +22,7 @@ postgres = ["laravel/database-postgres"]
 cookie = "0.18"
 cookie_store = "0.22"
 hex = "0.4"
+html5ever = "0.36"
 html-escape = "0.2"
 jiff = { version = "1", features = ["serde"] }
 laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["minijinja", "redis"] }

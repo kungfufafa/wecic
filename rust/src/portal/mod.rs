@@ -2,6 +2,7 @@ mod client;
 mod cookies;
 mod credentials;
 mod fetch_policy;
+mod login_html;
 mod recorder;
 mod session;
 mod url_guard;
