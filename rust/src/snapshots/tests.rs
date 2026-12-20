@@ -128,6 +128,35 @@ async fn unpublished_attendance_uses_latest_material_for_display_only(_app: Appl
     );
 }
 
+#[laravel::test(app = app)]
+async fn diff_does_not_misattribute_a_keyless_removal_to_the_changed_row(_app: Application) {
+    let before = json!({"rows": [
+        {"label": "Removed", "value": "old"},
+        {"label": "Kept", "value": "before"},
+        {"label": "Anchor", "value": "unchanged"}
+    ]});
+    let after = json!({"rows": [
+        {"label": "Kept", "value": "after"},
+        {"label": "Anchor", "value": "unchanged"}
+    ]});
+    let diff = compare(&config(), None, &before, &after, None);
+    assert_eq!(diff.total, 3);
+    assert!(
+        diff.changes
+            .iter()
+            .any(|change| change.path == "rows[0].label"
+                && change.before.as_deref() == Some("Removed")
+                && change.after.is_none())
+    );
+    assert!(
+        diff.changes
+            .iter()
+            .any(|change| change.path == "rows[1].value"
+                && change.before.as_deref() == Some("before")
+                && change.after.as_deref() == Some("after"))
+    );
+}
+
 #[derive(Default)]
 struct Builder {
     calls: AtomicUsize,
