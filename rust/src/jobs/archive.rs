@@ -50,7 +50,7 @@ mod tests {
     use super::*;
     use crate::snapshots::{DataArchive, DatasetKey};
     use laravel::{Application, config::Env};
-    use wiremock::matchers::{method, query_param, query_param_is_missing};
+    use wiremock::matchers::{method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn app() -> Application {
@@ -77,6 +77,7 @@ mod tests {
         ]));
         config.background_sync.datasets = vec!["profile".into()];
         Mock::given(method("GET"))
+            .and(path("/portal/mahasiswa/"))
             .and(query_param_is_missing("mod"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
                 r#"<form method="post" action="?mod=loginact"><input name="txt_username"><input name="txt_password" type="password"></form>"#,
