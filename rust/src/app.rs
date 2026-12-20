@@ -27,6 +27,9 @@ pub fn configure() -> ApplicationBuilder {
             config.set(ServicesConfig::from_env(env));
             config.set(SanctumConfig::from_env(env));
         })
+        .with_commands(|commands, _| {
+            crate::console::register_commands(commands);
+        })
         .with_routing(|routing, config| {
             let portal_routes = routes::api_portal::routes(config);
             routing
