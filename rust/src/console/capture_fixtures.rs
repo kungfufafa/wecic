@@ -222,7 +222,14 @@ pub fn build_endpoint_url(
 
 async fn fetch_html(connection: &PortalConnection, url: Url) -> Result<String, String> {
     let response = connection.get(url).await.map_err(|err| err.to_string())?;
-    response.text().await.map_err(|err| err.to_string())
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("portal returned HTTP {status}"));
+    }
+    let html = response.text().await.map_err(|err| err.to_string())?;
+    crate::extractors::ensure_not_login(&html)
+        .map_err(|_| "portal returned login page (session expired)".to_owned())?;
+    Ok(html)
 }
 
 #[command]
