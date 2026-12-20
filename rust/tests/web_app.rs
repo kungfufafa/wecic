@@ -74,6 +74,12 @@ fn demo_app() -> Application {
     fixture("local").create()
 }
 
+fn reviewer_app() -> Application {
+    fixture("production")
+        .with_env("PORTAL_DEMO", "false")
+        .create()
+}
+
 #[cfg(feature = "sqlite")]
 fn history_app() -> Application {
     fixture("testing")
@@ -361,4 +367,31 @@ async fn password_form_metadata_is_redacted_and_password_aliases_preserve_spaces
         .assert_ok()
         .assert_json_path("success", true)
         .assert_json_path("meta.simulated", true);
+}
+
+#[laravel::test(app = reviewer_app)]
+async fn reviewer_password_change_is_reported_as_simulated(app: Application) {
+    let signed_in = app
+        .post("/api/auth/login")
+        .with_session(json!({"_token": CSRF}))
+        .header("x-csrf-token", CSRF)
+        .json(json!({"username":"rejected-user","password":"reviewer-fixture-password"}))
+        .await;
+    signed_in.assert_ok();
+    let csrf = signed_in.session("_token").unwrap().as_str().unwrap();
+    app.post("/api/auth/password")
+        .with_cookies_from(&signed_in)
+        .header("x-csrf-token", csrf)
+        .json(json!({
+            "current_password": "reviewer-fixture-password",
+            "new_password": "new-fixture-password",
+            "new_password_confirmation": "new-fixture-password"
+        }))
+        .await
+        .assert_ok()
+        .assert_json_path("meta.simulated", true)
+        .assert_json_path(
+            "message",
+            "Password berhasil diubah (mode demo: password akun ini tetap sama)",
+        );
 }

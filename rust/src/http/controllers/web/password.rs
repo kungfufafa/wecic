@@ -177,7 +177,8 @@ async fn load(token: &str) -> Result<PasswordPage, PortalError> {
         .get_session(token)
         .await?
         .ok_or(PortalError::SessionExpired)?;
-    let simulated = Mode::current() == Some(Mode::Demo) && campus.laravel_session_id.is_some();
+    let simulated = campus.is_reviewer()
+        || (Mode::current() == Some(Mode::Demo) && campus.laravel_session_id.is_some());
     let connection = manager
         .connection(token)
         .await?
