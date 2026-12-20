@@ -762,14 +762,13 @@ impl Pages<'_> {
             Err(error @ SnapshotError::Portal(PortalError::SessionExpired)) => return Err(error),
             Err(error) => (Vec::new(), Some(error)),
         };
-        if exams.is_empty()
+        if (exams.is_empty()
             || exams
                 .iter()
-                .any(|exam| exam["id"].as_i64().unwrap_or_default() == 0)
+                .any(|exam| exam["id"].as_i64().unwrap_or_default() == 0))
+            && let Ok(classes) = self.lms().await
         {
-            if let Ok(classes) = self.lms().await {
-                exams = apply_exam_fallback(exams, entries(&classes["classes"]));
-            }
+            exams = apply_exam_fallback(exams, entries(&classes["classes"]));
         }
         let source = if let Some(failure) = failure {
             if exams.is_empty() {
