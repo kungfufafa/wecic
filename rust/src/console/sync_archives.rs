@@ -38,7 +38,8 @@ impl SyncPortalArchivesCommand {
             .unwrap_or(config.background_sync.batch_size)
             .max(1);
         let credential_days = i64::from(config.background_sync.credential_days.max(1));
-        let interval_secs = i64::try_from(config.background_sync.interval.max(60)).unwrap_or(3600);
+        let interval_minutes = i64::try_from(config.background_sync.interval.max(1)).unwrap_or(180);
+        let interval_secs = interval_minutes.saturating_mul(60);
         let due_before = laravel::now().timestamp() - SignedDuration::from_secs(interval_secs);
 
         let accounts = PortalOfflineAccount::query()
