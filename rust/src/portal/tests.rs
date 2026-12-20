@@ -59,6 +59,23 @@ fn test_client_with_env<'a>(
     .configure_transport(|builder| builder.no_proxy())
 }
 
+#[laravel::test(app = portal_app)]
+fn php_cache_prefix_defaults_to_the_application_slug(_app: Application) {
+    let prefix = |app_name, store| {
+        let env: Env = [("APP_NAME", app_name), ("PORTAL_PHP_CACHE_STORE", store)]
+            .into_iter()
+            .collect();
+        PortalConfig::from_env(&env).cache.php.unwrap().prefix
+    };
+    assert_eq!(prefix("My App", "database"), "my-app-cache-");
+    assert_eq!(prefix("My App", "redis"), "my-app-database-my-app-cache-");
+    assert_eq!(
+        prefix("  My__App@Campus!  ", "database"),
+        "my-app-at-campus-cache-"
+    );
+    assert_eq!(prefix("", "database"), "laravel-cache-");
+}
+
 #[cfg(feature = "sqlite")]
 fn php_cache_app() -> Application {
     crate::testing::configure()
