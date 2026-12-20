@@ -49,6 +49,98 @@ impl PortalDatasetBuilder {
             sessions,
         }
     }
+
+    pub(crate) async fn resolve_assignment_target(
+        &self,
+        token: &str,
+        owner: &str,
+        course_id: u64,
+        meeting_id: u64,
+    ) -> Result<Option<crate::actions::AssignmentTarget>> {
+        let key = DatasetKey::new(
+            "meeting_detail",
+            serde_json::Map::from_iter([
+                ("courses_id".into(), json!(course_id.to_string())),
+                ("meeting_id".into(), json!(meeting_id.to_string())),
+            ]),
+        );
+        let detail = self.build(token, owner, &key, None, true).await?;
+        let assignment = &detail["assignment_info"];
+        let href = assignment["upload_link"].as_str().unwrap_or_default();
+        let link_id = |name| query_value(href, name).and_then(|value| positive_id(&value));
+        let meeting_number = scalar(&assignment["meeting_number"])
+            .and_then(|value| positive_id(&value))
+            .or_else(|| {
+                ["assignment_topic", "main_topic"].iter().find_map(|key| {
+                    detail["materials"][key]
+                        .as_str()?
+                        .split(|ch: char| !ch.is_ascii_digit())
+                        .find(|part| !part.is_empty())
+                        .and_then(positive_id)
+                })
+            });
+        let (discussion_id, meeting_number) =
+            match (link_id("courses_id"), link_id("id"), link_id("pertemuan")) {
+                (Some(course), Some(discussion), Some(number)) if course == course_id => {
+                    (discussion, number)
+                }
+                (Some(course), _, _) if course != course_id => return Ok(None),
+                _ => match meeting_number {
+                    Some(number) => (meeting_id, number),
+                    None => return Ok(None),
+                },
+            };
+        Ok(Some(crate::actions::AssignmentTarget {
+            course_id,
+            discussion_id,
+            meeting_number,
+        }))
+    }
+
+    pub(crate) async fn resolve_attendance_target(
+        &self,
+        token: &str,
+        owner: &str,
+        class_id: u64,
+        dosen_id: u64,
+        course_id: u64,
+    ) -> Result<Option<crate::actions::AttendanceTarget>> {
+        let key = DatasetKey::new(
+            "class_detail",
+            serde_json::Map::from_iter([
+                ("id".into(), json!(class_id.to_string())),
+                ("dosen_id".into(), json!(dosen_id.to_string())),
+                ("course_id".into(), json!(course_id.to_string())),
+            ]),
+        );
+        let detail = self.build(token, owner, &key, None, true).await?;
+        let materials = entries(&detail["course_materials"]);
+        let today = jiff::ZonedDateTime::new(
+            laravel::now().timestamp(),
+            jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(7)),
+        );
+        let Some((index, true)) = select_attendance_material(materials, &today.date().to_string())
+        else {
+            return Ok(None);
+        };
+        let material = &materials[index];
+        let Some(module_id) = material["join_link"]["href"]
+            .as_str()
+            .and_then(|href| query_value(href, "id"))
+            .and_then(|value| positive_id(&value))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(crate::actions::AttendanceTarget {
+            course_id,
+            module_id,
+            meeting_number: Some(material_number(material, index)),
+        }))
+    }
+}
+
+fn positive_id(value: &str) -> Option<u64> {
+    value.parse().ok().filter(|id| *id > 0)
 }
 
 pub fn is_crawl(key: &DatasetKey) -> bool {

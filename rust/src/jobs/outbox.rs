@@ -19,7 +19,21 @@ use crate::jobs::runtime::{record_broadcast, store_and_dispatch_notifications};
 use crate::models::{PortalOfflineAccount, PortalOutboxItem};
 use crate::notifications::{NotificationPayload, Urgency};
 use crate::portal::{PortalClient, PortalError, PortalSessionManager};
-use crate::snapshots::OfflineAccess;
+use crate::snapshots::{OfflineAccess, PortalDatasetBuilder, SnapshotError};
+
+struct OutboxPortal {
+    submission: SipandaiSubmissionService,
+    datasets: PortalDatasetBuilder,
+}
+
+impl OutboxPortal {
+    fn new(config: &PortalConfig, client: PortalClient, sessions: PortalSessionManager) -> Self {
+        Self {
+            submission: SipandaiSubmissionService::new(client.clone(), config),
+            datasets: PortalDatasetBuilder::new(config.clone(), client, sessions),
+        }
+    }
+}
 
 /// Background outbox sender for a single offline account with usable credentials.
 ///
@@ -104,9 +118,9 @@ impl SendPortalOutboxJob {
                     && current.background_sync_enabled_at.is_some()
                     && current.credentials.as_deref() == account.credentials.as_deref()
             }) {
-                let service = SipandaiSubmissionService::new(client, config);
+                let portal = OutboxPortal::new(config, client, manager.clone());
                 FlushPortalOutboxJob::new(token.clone(), false)
-                    .run_for_owner(&account.owner_hash, config, &service, Some(&password))
+                    .run_for_owner(&account.owner_hash, config, &portal, Some(&password))
                     .await?;
             }
             Ok(())
@@ -183,7 +197,7 @@ impl FlushPortalOutboxJob {
         &self,
         owner_hash: &str,
         config: &PortalConfig,
-        service: &SipandaiSubmissionService,
+        portal: &OutboxPortal,
         password: Option<&str>,
     ) -> laravel::Result<()> {
         let lock_key = Self::lock_key(owner_hash);
@@ -194,7 +208,7 @@ impl FlushPortalOutboxJob {
         }
 
         let result = self
-            .flush_locked(owner_hash, config, service, password)
+            .flush_locked(owner_hash, config, portal, password)
             .await;
         let _ = lock.release().await;
         result
@@ -204,7 +218,7 @@ impl FlushPortalOutboxJob {
         &self,
         owner_hash: &str,
         config: &PortalConfig,
-        service: &SipandaiSubmissionService,
+        portal: &OutboxPortal,
         password: Option<&str>,
     ) -> laravel::Result<()> {
         let abandoned_before = laravel::now()
@@ -338,7 +352,7 @@ impl FlushPortalOutboxJob {
                 continue;
             }
             let (status, reason, interrupted) =
-                match submit_item(&item, &self.session_token, service, config).await? {
+                match submit_item(&item, &self.session_token, portal, config).await? {
                     Submission::Deferred => (PortalOutboxItem::STATUS_QUEUED, None, false),
                     Submission::Portal(Err(PortalError::SessionExpired)) => {
                         (PortalOutboxItem::STATUS_QUEUED, None, true)
@@ -436,16 +450,12 @@ enum Submission {
 async fn submit_item(
     item: &PortalOutboxItem,
     token: &str,
-    service: &SipandaiSubmissionService,
+    portal: &OutboxPortal,
     config: &PortalConfig,
 ) -> laravel::Result<Submission> {
     let payload = &item.payload;
-    let id = |key: &str| {
-        payload[key]
-            .as_u64()
-            .or_else(|| payload[key].as_str()?.parse().ok())
-            .filter(|id| *id > 0)
-    };
+    let service = &portal.submission;
+    let id = |key: &str| payload_id(&payload[key]);
     let mut fields: Fields = payload["form_values"]
         .as_object()
         .map(|fields| {
@@ -465,25 +475,39 @@ async fn submit_item(
         .unwrap_or_default();
 
     if item.action == PortalOutboxItem::ACTION_ATTENDANCE {
-        let (Some(course_id), Some(module_id)) = (id("courseid"), id("modulesid")) else {
-            return Ok(Submission::Invalid(
-                "Target absensi tidak dapat dipastikan.",
-            ));
+        let target = if let (Some(course_id), Some(module_id)) = (id("courseid"), id("modulesid")) {
+            AttendanceTarget {
+                course_id,
+                module_id,
+                meeting_number: id("pertemuan"),
+            }
+        } else {
+            let context = &payload["shortcut_context"];
+            let (Some(class_id), Some(dosen_id), Some(course_id)) = (
+                payload_id(&context["class_id"]),
+                payload_id(&context["dosen_id"]),
+                payload_id(&context["course_id"]),
+            ) else {
+                return Ok(Submission::Invalid(
+                    "Target absensi tidak dapat dipastikan.",
+                ));
+            };
+            match portal
+                .datasets
+                .resolve_attendance_target(token, &item.owner_hash, class_id, dosen_id, course_id)
+                .await
+            {
+                Ok(Some(target)) => target,
+                Ok(None) => return Ok(Submission::Deferred),
+                Err(error) => return Ok(target_lookup_error(error)),
+            }
         };
         fields.insert(
             "kode".into(),
             payload["kode"].as_str().unwrap_or_default().into(),
         );
         let outcome = service
-            .submit_attendance(
-                token,
-                AttendanceTarget {
-                    course_id,
-                    module_id,
-                    meeting_number: id("pertemuan"),
-                },
-                fields,
-            )
+            .submit_attendance(token, target, fields)
             .await
             .map(|outcome| {
                 if outcome.is_success() {
@@ -497,18 +521,34 @@ async fn submit_item(
 
     let target = match item.action.as_str() {
         PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD => {
-            let (Some(course_id), Some(discussion_id), Some(meeting_number)) =
-                (id("courses_id"), id("id"), id("pertemuan"))
-            else {
+            let Some(course_id) = id("courses_id") else {
                 return Ok(Submission::Invalid(
                     "Target unggahan tugas tidak dapat dipastikan.",
                 ));
             };
-            UploadTarget::Assignment(AssignmentTarget {
-                course_id,
-                discussion_id,
-                meeting_number,
-            })
+            let target =
+                if let (Some(discussion_id), Some(meeting_number)) = (id("id"), id("pertemuan")) {
+                    AssignmentTarget {
+                        course_id,
+                        discussion_id,
+                        meeting_number,
+                    }
+                } else if let Some(meeting_id) = id("meeting_id") {
+                    match portal
+                        .datasets
+                        .resolve_assignment_target(token, &item.owner_hash, course_id, meeting_id)
+                        .await
+                    {
+                        Ok(Some(target)) => target,
+                        Ok(None) => return Ok(Submission::Deferred),
+                        Err(error) => return Ok(target_lookup_error(error)),
+                    }
+                } else {
+                    return Ok(Submission::Invalid(
+                        "Target unggahan tugas tidak dapat dipastikan.",
+                    ));
+                };
+            UploadTarget::Assignment(target)
         }
         PortalOutboxItem::ACTION_EXAM_UPLOAD => {
             let Some(exam_id) = id("id") else {
@@ -561,6 +601,22 @@ async fn submit_item(
     };
     locks.release(&lease).await?;
     Ok(Submission::Portal(outcome))
+}
+
+fn payload_id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|id| *id > 0)
+}
+
+fn target_lookup_error(error: SnapshotError) -> Submission {
+    match error {
+        SnapshotError::Portal(PortalError::SessionExpired) => {
+            Submission::Portal(Err(PortalError::SessionExpired))
+        }
+        _ => Submission::Deferred,
+    }
 }
 
 fn outbox_file(path: &str) -> bool {
@@ -649,12 +705,12 @@ impl FlushPortalOutboxJob {
 
         let offline = OfflineAccess::new(
             (*config).clone(),
-            manager,
+            manager.clone(),
             laravel::config().app.key.as_deref(),
         );
         let owner_hash = offline.owner_for_username(&session.username);
-        let service = SipandaiSubmissionService::new(client, &config);
-        self.run_for_owner(&owner_hash, &config, &service, None)
+        let portal = OutboxPortal::new(&config, client, manager);
+        self.run_for_owner(&owner_hash, &config, &portal, None)
             .await
     }
 
@@ -693,6 +749,17 @@ mod tests {
     async fn background_outbox_submits_confirmed_and_matching_items_only(
         _app: Application,
     ) -> laravel::Result<()> {
+        check_background_outbox(false).await
+    }
+
+    #[laravel::test(app = app)]
+    async fn background_outbox_resolves_offline_shortcuts_before_sending(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        check_background_outbox(true).await
+    }
+
+    async fn check_background_outbox(resolve_targets: bool) -> laravel::Result<()> {
         let disk = storage::fake("local")?;
         let server = MockServer::start().await;
         let base = server.uri();
@@ -735,6 +802,8 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(query_param("act", "discussabsen"))
+            .and(query_param("id", "13"))
+            .and(query_param("courses_id", "7"))
             .and(body_string_contains("qrcode=123456"))
             .respond_with(ResponseTemplate::new(200).set_body_string("Absensi berhasil"))
             .expect(2)
@@ -752,6 +821,53 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        if resolve_targets {
+            let local = jiff::ZonedDateTime::new(
+                laravel::now().timestamp(),
+                jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(7)),
+            );
+            let months = [
+                "Januari",
+                "Februari",
+                "Maret",
+                "April",
+                "Mei",
+                "Juni",
+                "Juli",
+                "Agustus",
+                "September",
+                "Oktober",
+                "November",
+                "Desember",
+            ];
+            let date = format!(
+                "Hari, {} {} {}",
+                local.day(),
+                months[local.month() as usize - 1],
+                local.year()
+            );
+            Mock::given(method("GET"))
+                .and(query_param("act", "download"))
+                .and(query_param("course_id", "7"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                    r#"<div class="card"><div class="header"><h5>Materi Perkuliahan</h5></div>
+                    <table><tr><td><h6>Pertemuan 3</h6>Senin, 2 Januari 2000
+                    <a href="?act=discuss&amp;id=12&amp;courses_id=7">Join Pertemuan 3</a></td></tr>
+                    <tr><td><h6>Pertemuan 4</h6>{date}
+                    <a href="?act=discuss&amp;id=13&amp;courses_id=7">Join Pertemuan 4</a></td></tr></table></div>"#,
+                )))
+                .mount(&server).await;
+            Mock::given(method("GET"))
+                .and(query_param("act", "discuss"))
+                .and(query_param("id", "17"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(
+                    r#"<div class="card"><div class="header"><h5 class="title"><a href="?act=download&amp;id=19&amp;dosen_id=8&amp;course_id=7">Pertemuan 4</a></h5></div>
+                    <div class="content"><table><tr><td>Upload Tugas</td><td>:</td><td>
+                    <a href="?act=send&amp;courses_id=7&amp;id=13&amp;pertemuan=4">Upload</a>
+                    </td></tr></table></div></div>"#,
+                ))
+                .expect(1).mount(&server).await;
+        }
 
         let client = PortalClient::for_mock_server(config.clone());
         let offline = OfflineAccess::new(
@@ -764,7 +880,11 @@ mod tests {
             .await?;
         let owner = offline.owner_for_username("202301001");
         let account = offline.find(&owner).await?.unwrap();
-        let attendance = json!({"courseid": 7, "modulesid": 13, "pertemuan": 4, "kode": "123456"});
+        let attendance = if resolve_targets {
+            json!({"shortcut_context": {"class_id": 19, "dosen_id": 8, "course_id": 7}, "kode": "123456"})
+        } else {
+            json!({"courseid": 7, "modulesid": 13, "pertemuan": 4, "kode": "123456"})
+        };
         let now = laravel::now().timestamp();
         let mut ids = Vec::new();
         for (confirmed, password) in [
@@ -789,14 +909,37 @@ mod tests {
         }
         let file_path = "portal-outbox/assignment.pdf";
         disk.put(file_path, b"%PDF-fixture".as_slice()).await?;
+        let assignment = if resolve_targets {
+            json!({"courses_id": 7, "meeting_id": 17, "file_name": "assignment.pdf", "mime_type": "application/pdf"})
+        } else {
+            json!({"courses_id": 7, "id": 13, "pertemuan": 4, "file_name": "assignment.pdf", "mime_type": "application/pdf"})
+        };
         let upload = create!(PortalOutboxItem {
             owner_hash: &owner,
             action: PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD,
-            payload: json!({"courses_id": 7, "id": 13, "pertemuan": 4, "file_name": "assignment.pdf", "mime_type": "application/pdf"}),
+            payload: assignment,
             status: PortalOutboxItem::STATUS_QUEUED,
             confirmed_at: Some(now),
             file_path: Some(file_path.to_owned()),
-        }).await?;
+        })
+        .await?;
+
+        let missing = if resolve_targets {
+            let path = "portal-outbox/still-queued.pdf";
+            disk.put(path, b"%PDF-retained".as_slice()).await?;
+            let queued = create!(PortalOutboxItem {
+                owner_hash: &owner,
+                action: PortalOutboxItem::ACTION_ASSIGNMENT_UPLOAD,
+                payload: json!({"courses_id": 7, "meeting_id": 18}),
+                status: PortalOutboxItem::STATUS_QUEUED,
+                confirmed_at: Some(now),
+                file_path: Some(path.to_owned()),
+            })
+            .await?;
+            Some((queued.id, path))
+        } else {
+            None
+        };
 
         SendPortalOutboxJob::new(account.id)
             .send(&config, client)
@@ -814,6 +957,12 @@ mod tests {
         assert_eq!(refused.status, PortalOutboxItem::STATUS_FAILED);
         assert_eq!(refused.attempts, 0);
         assert!(!disk.exists(file_path).await?);
+        if let Some((id, path)) = missing {
+            let queued = PortalOutboxItem::find(id).await?.unwrap();
+            assert_eq!(queued.status, PortalOutboxItem::STATUS_QUEUED);
+            assert_eq!(queued.file_path.as_deref(), Some(path));
+            assert!(disk.exists(path).await?);
+        }
         Ok(())
     }
 }
