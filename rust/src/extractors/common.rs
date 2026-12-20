@@ -6,8 +6,6 @@ use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
-pub(crate) const CAMPUS_BASE: &str = "https://my.cic.ac.id";
-
 macro_rules! re {
     ($pattern:literal) => {{
         static PATTERN: std::sync::LazyLock<regex::Regex> =

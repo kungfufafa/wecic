@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use scraper::{ElementRef, Html};
 use serde_json::{Value, json};
 
+use crate::config::portal::PortalConfig;
+
 use super::common::{
-    CAMPUS_BASE, cell_text, first, main_content, query_parameter, row_cells, select, table_rows,
-    timestamp,
+    cell_text, first, main_content, query_parameter, row_cells, select, table_rows, timestamp,
 };
 use super::dates::iso_date;
 use super::krs_page::{
@@ -14,13 +15,13 @@ use super::krs_page::{
 };
 use super::{ExtractionError, ensure_not_login};
 
-pub fn extract(html: &str) -> Result<Value, ExtractionError> {
+pub fn extract(html: &str, config: &PortalConfig) -> Result<Value, ExtractionError> {
     ensure_not_login(html)?;
-    Ok(parse(html))
+    Ok(parse(html, config))
 }
 
-pub fn parse(html: &str) -> Value {
-    parse_with_base(html, CAMPUS_BASE)
+pub fn parse(html: &str, config: &PortalConfig) -> Value {
+    parse_with_base(html, &config.base_url)
 }
 
 pub fn parse_with_base(html: &str, campus_base: &str) -> Value {

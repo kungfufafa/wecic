@@ -8,9 +8,11 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use url::Url;
 
+use crate::config::portal::PortalConfig;
+
 use super::common::{
-    CAMPUS_BASE, campus_file_path, cell_text, decode_cloudflare_email, first, main_content,
-    normalize, re, row_cells, table_rows, timestamp, valid_email,
+    campus_file_path, cell_text, decode_cloudflare_email, first, main_content, normalize, re,
+    row_cells, table_rows, timestamp, valid_email,
 };
 use super::dates::{date_matches, iso_date, today_wib};
 use super::portal_context::notice;
@@ -62,8 +64,8 @@ const BLOCKS: &[&str] = &[
     "marquee",
 ];
 
-pub fn extract(html: &str, page: i64) -> Result<Value, ExtractionError> {
-    parse_at(html, page, CAMPUS_BASE, today_wib())
+pub fn extract(html: &str, page: i64, config: &PortalConfig) -> Result<Value, ExtractionError> {
+    parse_at(html, page, &config.base_url, today_wib())
 }
 
 pub fn parse_at(

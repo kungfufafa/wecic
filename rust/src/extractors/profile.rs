@@ -1,9 +1,9 @@
 use scraper::{ElementRef, Html};
 use serde_json::{Map, Value, json};
 
-use super::common::{
-    CAMPUS_BASE, cloudflare_email, first, re, resolve_url, select, text, timestamp,
-};
+use crate::config::portal::PortalConfig;
+
+use super::common::{cloudflare_email, first, re, resolve_url, select, text, timestamp};
 use super::{ExtractionError, ensure_not_login};
 
 const PERSONAL: &[(&str, &str)] = &[
@@ -36,16 +36,17 @@ const EDUCATION: &[(&str, &str)] = &[
     ("telp", "telp_sekolah"),
 ];
 
-pub fn extract(html: &str) -> Result<Value, ExtractionError> {
+pub fn extract(html: &str, config: &PortalConfig) -> Result<Value, ExtractionError> {
     ensure_not_login(html)?;
-    Ok(parse(html))
+    Ok(parse(html, config))
 }
 
-pub fn parse(html: &str) -> Value {
+pub fn parse(html: &str, config: &PortalConfig) -> Value {
+    let campus_base = config.base_url.trim_end_matches('/');
     parse_with_base(
         html,
-        CAMPUS_BASE,
-        &format!("{CAMPUS_BASE}/portal/mahasiswa/?mod=student&act=profile"),
+        campus_base,
+        &format!("{campus_base}/portal/mahasiswa/?mod=student&act=profile"),
     )
 }
 

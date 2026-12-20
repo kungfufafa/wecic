@@ -1,33 +1,39 @@
 use scraper::{ElementRef, Html};
 use serde_json::{Map, Value, json};
 
+use crate::config::portal::PortalConfig;
+
 use super::common::{
-    CAMPUS_BASE, cell_text, first, main_content, normalize, re, row_cells, select, table_rows,
-    timestamp,
+    cell_text, first, main_content, normalize, re, row_cells, select, table_rows, timestamp,
 };
 use super::{ExtractionError, ensure_not_login};
 
 pub const SOURCE_SCORE: &str = "sipandai_score";
 pub const SOURCE_KRS_DETAIL: &str = "student_krs_detail";
 
-pub fn extract(html: &str) -> Result<Value, ExtractionError> {
-    extract_source(html, SOURCE_SCORE, None)
+pub fn extract(html: &str, config: &PortalConfig) -> Result<Value, ExtractionError> {
+    extract_source(html, SOURCE_SCORE, None, config)
 }
 
-pub fn extract_krs_grades(html: &str, krs_id: &str) -> Result<Value, ExtractionError> {
+pub fn extract_krs_grades(
+    html: &str,
+    krs_id: &str,
+    config: &PortalConfig,
+) -> Result<Value, ExtractionError> {
     if !re!(r"^[0-9]+$").is_match(krs_id) {
         return Err(ExtractionError::InvalidKrsId);
     }
-    extract_source(html, SOURCE_KRS_DETAIL, Some(krs_id))
+    extract_source(html, SOURCE_KRS_DETAIL, Some(krs_id), config)
 }
 
 fn extract_source(
     html: &str,
     source: &str,
     krs_id: Option<&str>,
+    config: &PortalConfig,
 ) -> Result<Value, ExtractionError> {
     ensure_not_login(html)?;
-    let mut data = parse(html);
+    let mut data = parse(html, config);
     data["source"] = json!(source);
     data["extracted_at"] = json!(timestamp());
     if let Some(id) = krs_id {
@@ -36,10 +42,13 @@ fn extract_source(
     Ok(data)
 }
 
-pub fn parse(html: &str) -> Value {
+pub fn parse(html: &str, config: &PortalConfig) -> Value {
     parse_with_transcript_url(
         html,
-        &format!("{CAMPUS_BASE}/portal/sipandai/views/transcripts/print.php"),
+        &format!(
+            "{}/portal/sipandai/views/transcripts/print.php",
+            config.base_url.trim_end_matches('/')
+        ),
     )
 }
 

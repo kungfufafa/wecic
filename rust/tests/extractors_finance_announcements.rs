@@ -1,5 +1,7 @@
+use app::config::portal::PortalConfig;
 use app::extractors::{ExtractionError, announcement, financial_history};
 use chrono::NaiveDate;
+use laravel::config::Env;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -437,12 +439,13 @@ fn announcement_distinguishes_empty_out_of_range_unknown_and_rejected_pages() {
     assert_eq!(past["items"], json!([]));
     assert_eq!(past["paging"]["out_of_range"], true);
     assert_eq!(past["paging"]["from"], Value::Null);
+    let config = PortalConfig::from_env(&Env::default());
     assert_eq!(
-        announcement::extract(LOGIN, 1),
+        announcement::extract(LOGIN, 1, &config),
         Err(ExtractionError::LoginPage)
     );
     assert_eq!(
-        announcement::extract("<main>Wrong page</main>", 1),
+        announcement::extract("<main>Wrong page</main>", 1, &config),
         Err(ExtractionError::MissingAnnouncementList)
     );
 }

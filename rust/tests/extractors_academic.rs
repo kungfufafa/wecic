@@ -1,5 +1,7 @@
+use app::config::portal::PortalConfig;
 use app::extractors::{ExtractionError, khs, krs, krs_detail, krs_page, student_course};
 use chrono::NaiveDate;
+use laravel::config::Env;
 use serde_json::{Value, json};
 
 macro_rules! fixture {
@@ -174,11 +176,12 @@ fn krs_detail_ignores_khs_and_confirms_only_matching_ids() {
 
 #[test]
 fn khs_score_fixtures_use_preceding_headings_and_header_mapped_components() {
+    let config = PortalConfig::from_env(&Env::default());
     for (html, counts, label) in [
         (SCORE, json!([0, 5, 4, 0]), "KHS Semester : 2"),
         (RAW_SCORE, json!([0, 9, 7, 0]), "KHS Semester : 2"),
     ] {
-        let result = khs::extract(html).unwrap();
+        let result = khs::extract(html, &config).unwrap();
         assert_eq!(result["found"], true);
         assert_eq!(result["source"], khs::SOURCE_SCORE);
         assert!(result["cumulative"].is_null());
@@ -198,7 +201,7 @@ fn khs_score_fixtures_use_preceding_headings_and_header_mapped_components() {
         );
         assert_eq!(semesters[3]["is_regular"], false);
     }
-    let data = khs::parse(SCORE);
+    let data = khs::parse(SCORE, &config);
     assert_eq!(
         data["semesters"][1]["courses"][0],
         json!({
@@ -212,8 +215,9 @@ fn khs_score_fixtures_use_preceding_headings_and_header_mapped_components() {
 
 #[test]
 fn khs_detail_fixtures_keep_the_official_summary_separate() {
+    let config = PortalConfig::from_env(&Env::default());
     for (html, ipk, sks, ips) in [(GRADES, 3.1, 20, 3.25), (RAW_GRADES, 3.21, 42, 3.29)] {
-        let data = khs::extract_krs_grades(html, "90004").unwrap();
+        let data = khs::extract_krs_grades(html, "90004", &config).unwrap();
         assert_eq!(data["source"], khs::SOURCE_KRS_DETAIL);
         assert_eq!(data["krs_id"], "90004");
         assert!(data["transcript_print_url"].is_null());
@@ -237,7 +241,7 @@ fn khs_fallback_weights_and_placeholders_with_reordered_headers() {
         <tr><td>T</td><td>0</td><td>mk2</td><td>2</td><td>Dua</td><td>-</td></tr>
         <tr><td colspan="5">Indeks Prestasi Semester :</td><td>3,0</td></tr>
         </table><table><tr><td>I.P. Kumulatif : 3,00 SKS Terkumpul : 5 Sisa SKS : 139 SKS</td></tr></table>"#;
-    let data = khs::parse(html);
+    let data = khs::parse(html, &PortalConfig::from_env(&Env::default()));
     let semester = &data["semesters"][0];
     assert_eq!(semester["status"], "partial");
     assert_eq!(semester["columns"], json!(["praktik"]));
@@ -292,10 +296,14 @@ fn student_course_decodes_entities_but_only_reads_numeric_semester_card_headings
 
 #[test]
 fn academic_extractors_handle_no_data_and_login_pages() {
+    let config = PortalConfig::from_env(&Env::default());
     let empty = "<p>Tidak ada data.</p>";
     assert_eq!(krs::extract(empty).unwrap()["found"], false);
     assert_eq!(krs_detail::extract(empty, 1).unwrap()["found"], false);
-    assert_eq!(khs::extract(empty).unwrap()["semesters"], json!([]));
+    assert_eq!(
+        khs::extract(empty, &config).unwrap()["semesters"],
+        json!([])
+    );
     let schedule = student_course::extract(empty).unwrap();
     for key in ["classes", "semester_info", "student_info"] {
         assert_eq!(schedule[key], json!([]));
@@ -313,14 +321,14 @@ fn academic_extractors_handle_no_data_and_login_pages() {
     for result in [
         krs::extract(login),
         krs_detail::extract(login, 1),
-        khs::extract(login),
-        khs::extract_krs_grades(login, "1"),
+        khs::extract(login, &config),
+        khs::extract_krs_grades(login, "1", &config),
         student_course::extract(login),
     ] {
         assert_eq!(result, Err(ExtractionError::LoginPage));
     }
     assert_eq!(
-        khs::extract_krs_grades(GRADES, "invalid"),
+        khs::extract_krs_grades(GRADES, "invalid", &config),
         Err(ExtractionError::InvalidKrsId)
     );
 }

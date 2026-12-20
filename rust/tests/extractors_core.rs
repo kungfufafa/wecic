@@ -1,7 +1,10 @@
 use app::config::portal::PortalConfig;
-use app::extractors::{ExtractionError, advising, dashboard, library, portal_context, profile};
+use app::extractors::{
+    ExtractionError, advising, announcement, dashboard, khs, library, portal_context, profile,
+};
 use chrono::{DateTime, NaiveDate};
 use laravel::Application;
+use laravel::config::Env;
 use serde_json::{Value, json};
 
 const RAW_CONTEXT: &str = include_str!("../../tests/Fixtures/portal/student_dashboard_raw.html");
@@ -26,9 +29,65 @@ fn assert_timestamp(timestamp: &Value) {
 }
 
 #[test]
+fn campus_extractors_use_the_configured_host() {
+    let base = "https://campus.example.test";
+    let app = app::testing::configure()
+        .with_envs([("CAMPUS_BASE_URL", base)])
+        .create();
+    let config = app.config().section::<PortalConfig>();
+
+    let dashboard = RAW_CONTEXT.replace(
+        "../files/Panduan_Her-registrasi-KRS_dan_Perwalian.pdf",
+        &format!("{base}/portal/files/Panduan_Her-registrasi-KRS_dan_Perwalian.pdf"),
+    );
+    let context = portal_context::extract(&dashboard, config).unwrap();
+    assert!(
+        context["guide_links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|guide| { guide["path"] == "files/Panduan_Her-registrasi-KRS_dan_Perwalian.pdf" })
+    );
+
+    let advising = RAW_ADVISING.replace(
+        "../files/fotostudent/nopic.gif",
+        &format!("{base}/portal/files/fotostudent/student.jpg"),
+    );
+    assert_eq!(
+        advising::extract(&advising, config).unwrap()["student"]["photo_path"],
+        "files/fotostudent/student.jpg",
+    );
+    let foreign_photo = advising.replace(base, "https://my.cic.ac.id");
+    assert!(advising::extract(&foreign_photo, config).unwrap()["student"]["photo_path"].is_null());
+
+    let profile = profile::extract(
+        r#"<div class="card"><img src="/portal/files/fotostudent/student.jpg"></div>"#,
+        config,
+    )
+    .unwrap();
+    assert_eq!(
+        profile["photo_url"],
+        format!("{base}/portal/files/fotostudent/student.jpg")
+    );
+
+    let score = include_str!("../../tests/Fixtures/portal/sipandai_score.html");
+    assert_eq!(
+        khs::extract(score, config).unwrap()["transcript_print_url"],
+        format!("{base}/portal/sipandai/views/transcripts/print.php"),
+    );
+
+    let announcements = include_str!("../../tests/Fixtures/portal/student_announcement_page1.html");
+    assert_eq!(
+        announcement::extract(announcements, 1, config).unwrap()["paging"]["next_url"],
+        format!("{base}/portal/mahasiswa/?mod=student&act=pengumuman&page=2"),
+    );
+}
+
+#[test]
 fn context_reads_both_dashboards_without_returning_their_forms() {
-    let raw = portal_context::extract(RAW_CONTEXT).unwrap();
-    let normalized = portal_context::extract(CONTEXT).unwrap();
+    let config = PortalConfig::from_env(&Env::default());
+    let raw = portal_context::extract(RAW_CONTEXT, &config).unwrap();
+    let normalized = portal_context::extract(CONTEXT, &config).unwrap();
     assert_eq!(
         raw["academic_period"],
         json!({
@@ -163,19 +222,20 @@ fn context_handles_date_ranges_and_rejects_unusable_guides() {
         Value::Null
     );
     assert_eq!(portal_context::parse_academic_period("Portal"), None);
+    let config = PortalConfig::from_env(&Env::default());
     assert_eq!(
-        portal_context::extract(""),
+        portal_context::extract("", &config),
         Err(ExtractionError::MissingPortalContext)
     );
     assert_eq!(
-        portal_context::extract(LOGIN),
+        portal_context::extract(LOGIN, &config),
         Err(ExtractionError::LoginPage)
     );
 }
 
 #[test]
 fn profile_retains_portal_fields_and_suppresses_placeholder_photo() {
-    let result = profile::extract(PROFILE).unwrap();
+    let result = profile::extract(PROFILE, &PortalConfig::from_env(&Env::default())).unwrap();
     assert_eq!(
         result["personal_data"],
         json!({
@@ -204,6 +264,7 @@ fn profile_retains_portal_fields_and_suppresses_placeholder_photo() {
 
 #[test]
 fn profile_handles_legacy_email_markup_and_missing_tables() {
+    let config = PortalConfig::from_env(&Env::default());
     let encoded = "5a373b323b2933292d3b1a393339743b3974333e";
     for attribute in [
         format!("data-cfemail='{encoded}'"),
@@ -217,7 +278,7 @@ fn profile_handles_legacy_email_markup_and_missing_tables() {
               <td><a {attribute}>[email protected]</a></td></tr></table></div>
         "#
         );
-        let result = profile::parse(&html);
+        let result = profile::parse(&html, &config);
         let expected = if attribute.contains("jj") {
             "[email protected]"
         } else {
@@ -230,18 +291,22 @@ fn profile_handles_legacy_email_markup_and_missing_tables() {
             "https://my.cic.ac.id/portal/mahasiswa/../files/fotostudent/student.jpg"
         );
     }
-    let empty = profile::parse("");
+    let empty = profile::parse("", &config);
     for field in ["personal_data", "contact_data", "education_data"] {
         assert_eq!(empty[field], json!([]));
     }
     assert!(empty["photo_url"].is_null());
-    assert_eq!(profile::extract(LOGIN), Err(ExtractionError::LoginPage));
+    assert_eq!(
+        profile::extract(LOGIN, &config),
+        Err(ExtractionError::LoginPage)
+    );
 }
 
 #[test]
 fn advising_reads_raw_and_normalized_rows_in_portal_order() {
-    let raw = advising::extract(RAW_ADVISING).unwrap();
-    let normalized = advising::extract(ADVISING).unwrap();
+    let config = PortalConfig::from_env(&Env::default());
+    let raw = advising::extract(RAW_ADVISING, &config).unwrap();
+    let normalized = advising::extract(ADVISING, &config).unwrap();
     assert_eq!(raw["found"], true);
     assert_eq!(
         raw["student"],
@@ -295,12 +360,16 @@ fn advising_reads_raw_and_normalized_rows_in_portal_order() {
 
 #[test]
 fn advising_distinguishes_missing_history_and_an_empty_valid_table() {
-    let empty = advising::parse("");
+    let config = PortalConfig::from_env(&Env::default());
+    let empty = advising::parse("", &config);
     assert_eq!(empty["found"], false);
     assert_eq!(empty["krs_history"], json!([]));
     assert!(empty["dpa"].is_null());
     assert!(empty["latest_krs_id"].is_null());
-    assert_eq!(advising::extract(LOGIN), Err(ExtractionError::LoginPage));
+    assert_eq!(
+        advising::extract(LOGIN, &config),
+        Err(ExtractionError::LoginPage)
+    );
     let invalid_history = advising::parse(
         r#"
         <div class="content"><div class="linkadd"><button>Add</button></div>
@@ -311,6 +380,7 @@ fn advising_distinguishes_missing_history_and_an_empty_valid_table() {
           </table>
         </div>
     "#,
+        &config,
     );
     assert_eq!(invalid_history["found"], true);
     assert_eq!(invalid_history["krs_history"], json!([]));
@@ -374,7 +444,7 @@ async fn library_preserves_card_order_and_falls_back_to_application_config(app: 
 
 #[test]
 fn dashboard_joins_fixture_and_preparsed_inputs_without_inventing_metrics() {
-    let profile = profile::parse(PROFILE);
+    let profile = profile::parse(PROFILE, &PortalConfig::from_env(&Env::default()));
     let classes = json!({"classes": [{
         "schedule": {"day": "Sabtu", "start_time": "09:30:00", "end_time": "11:00:00", "time_range": "09:30:00-11:00:00"},
         "course_info": {"code": "IF101", "name": "Algoritma", "credits": "3 SKS"},

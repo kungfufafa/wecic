@@ -4,16 +4,18 @@ use chrono::NaiveDate;
 use scraper::{ElementRef, Html};
 use serde_json::{Value, json};
 
+use crate::config::portal::PortalConfig;
+
 use super::common::{
-    CAMPUS_BASE, campus_file_path, cell_text, first, first_nonempty_text, main_content, normalize,
+    campus_file_path, cell_text, first, first_nonempty_text, main_content, normalize,
     query_parameter, re, select, timestamp,
 };
 use super::dates::{date_matches, iso_date, today_wib};
 use super::{ExtractionError, ensure_not_login};
 
-pub fn extract(html: &str) -> Result<Value, ExtractionError> {
+pub fn extract(html: &str, config: &PortalConfig) -> Result<Value, ExtractionError> {
     ensure_not_login(html)?;
-    let context = parse(html);
+    let context = parse(html, config);
     if context["academic_period"].is_null()
         && context["sidebar_menu"]
             .as_array()
@@ -24,8 +26,8 @@ pub fn extract(html: &str) -> Result<Value, ExtractionError> {
     Ok(context)
 }
 
-pub fn parse(html: &str) -> Value {
-    parse_with_context(html, CAMPUS_BASE, today_wib())
+pub fn parse(html: &str, config: &PortalConfig) -> Value {
+    parse_with_context(html, &config.base_url, today_wib())
 }
 
 pub fn parse_with_context(html: &str, campus_base: &str, today: NaiveDate) -> Value {
