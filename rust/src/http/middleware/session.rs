@@ -263,12 +263,13 @@ impl<T: MobileTokenStore, S: SessionStore> Middleware for PortalSessionDriver<T,
             .map(serde_json::from_str)
             .transpose()?
             .unwrap_or_default();
-        if let Some(stale) = mobile.as_ref().filter(|_| {
-            attributes
-                .get("campus_session_token")
-                .is_none_or(Value::is_null)
-        }) {
-            start.guard.revoke_stale(stale).await?;
+        if attributes
+            .get("campus_session_token")
+            .is_none_or(Value::is_null)
+        {
+            if let Some(stale) = mobile.as_ref().filter(|_| stored.is_some()) {
+                start.guard.revoke_stale(stale).await?;
+            }
             mobile = None;
         }
         let session = Arc::new(Mutex::new(TokenSession {
