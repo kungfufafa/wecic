@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use laravel::Result;
 use laravel::http::{Json, Request, Response};
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -66,15 +66,7 @@ async fn form(
         return Err(PortalError::SessionExpired);
     }
     let document = Html::parse_document(&html);
-    let element = document
-        .select(&FORMS)
-        .find(|form| {
-            let action = form.attr("action").unwrap_or_default().to_ascii_lowercase();
-            let text = clean(form.text()).to_ascii_lowercase();
-            action.contains("passwordact") || text.contains("password") || text.contains("konfirm")
-        })
-        .or_else(|| document.select(&FORMS).next())
-        .ok_or(PortalError::InvalidResponse)?;
+    let element = password_form(&document).ok_or(PortalError::InvalidResponse)?;
     let action = if let Some(action) = element.attr("action").filter(|action| !action.is_empty()) {
         client.guard().resolve(action, &page)?
     } else {
@@ -84,8 +76,60 @@ async fn form(
         .attr("method")
         .unwrap_or("POST")
         .to_ascii_uppercase();
-    let fields = element
-        .select(&FIELDS)
+    Ok(PasswordForm {
+        page,
+        action,
+        method,
+        fields: form_fields(element),
+    })
+}
+
+fn password_form(document: &Html) -> Option<ElementRef<'_>> {
+    document
+        .select(&FORMS)
+        .find(|form| {
+            let action = form.attr("action").unwrap_or_default().to_ascii_lowercase();
+            let text = clean(form.text()).to_ascii_lowercase();
+            action.contains("passwordact") || text.contains("password") || text.contains("konfirm")
+        })
+        .or_else(|| document.select(&FORMS).next())
+}
+
+fn form_fields(form: ElementRef<'_>) -> BTreeMap<String, Field> {
+    let mut elements: Vec<_> = form.select(&FIELDS).collect();
+    if form.child_elements().next().is_none()
+        && form
+            .parent()
+            .and_then(ElementRef::wrap)
+            .is_some_and(|parent| {
+                matches!(
+                    parent.value().name(),
+                    "table" | "tbody" | "thead" | "tfoot" | "tr"
+                )
+            })
+    {
+        'table: for current in
+            std::iter::once(form).chain(form.ancestors().filter_map(ElementRef::wrap))
+        {
+            if current.value().name() == "table" {
+                break;
+            }
+            for sibling in current.next_siblings() {
+                for element in std::iter::once(sibling)
+                    .chain(sibling.descendants().skip(1))
+                    .filter_map(ElementRef::wrap)
+                {
+                    match element.value().name() {
+                        "form" => break 'table,
+                        "input" | "textarea" | "select" => elements.push(element),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    elements
+        .into_iter()
         .filter_map(|element| {
             let name = element
                 .attr("name")
@@ -109,18 +153,43 @@ async fn form(
                 )
             })
         })
-        .collect();
-    Ok(PasswordForm {
-        page,
-        action,
-        method,
-        fields,
-    })
+        .collect()
 }
 
 fn login_page(html: &str) -> bool {
     let html = html.to_ascii_lowercase();
     html.contains("txt_username") && html.contains("txt_password")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[laravel::test]
+    async fn password_form_between_rows_keeps_hidden_and_password_inputs() {
+        let document = Html::parse_document(
+            r#"
+            <form action="?act=cari"><input name="q"></form>
+            <table>
+                <tr><td>Ganti Password</td></tr>
+                <form method="post" action="?act=passwordact">
+                <input type="hidden" name="data[nim]" value="20990000001">
+                <tr><td><input type="password" name="data[passwordold]" required></td></tr>
+                <tr><td><input type="password" name="data[password]"></td></tr>
+                <tr><td><input type="password" name="data[konfirm]"></td></tr>
+                <tr><td><input type="submit" name="cmd" value="Simpan"></td></tr>
+                </form>
+                <tr><td><form><input name="unrelated"></form></td></tr>
+            </table>
+        "#,
+        );
+        let fields = form_fields(password_form(&document).unwrap());
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields["data[nim]"].value, "20990000001");
+        assert!(fields[CURRENT[0]].required);
+        assert_eq!(fields[NEW[0]].kind, "password");
+        assert_eq!(fields[CONFIRM[0]].kind, "password");
+    }
 }
 
 fn field_name<'a>(fields: &'a BTreeMap<String, Field>, names: &'a [&str]) -> &'a str {
