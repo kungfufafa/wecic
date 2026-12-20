@@ -559,6 +559,29 @@ async fn remaining_pages_render_their_shells_and_mount_points(app: Application) 
 }
 
 #[laravel::test(app = app)]
+async fn legal_pages_render_summaries_and_optional_metadata(app: Application) {
+    let privacy = app.get("/test-core/legal.privacy").await;
+    privacy.assert_ok();
+    privacy.assert_see_html(r#"<p class="mt-1 text-sm text-ink-muted">Data apa yang diproses WeCIC, ke mana dikirim, berapa lama disimpan, dan cara menghapusnya.</p>"#);
+    privacy.assert_see_html(r#"<p class="mt-3 text-xs text-ink-subtle">Berlaku sejak 20 November 2026 · Terakhir diperbarui 23 November 2026 · https://wecic.rizqis.com/privasi</p>"#);
+
+    let support = app.get("/test-core/legal.support").await;
+    support.assert_ok();
+    support.assert_see_html(r#"<p class="mt-1 text-sm text-ink-muted">Jawaban untuk pertanyaan yang sering muncul, dan cara menghubungi pengembang.</p>"#);
+    support.assert_dont_see_html(r#"<p class="mt-3 text-xs text-ink-subtle">"#);
+
+    let deletion = app.get("/test-core/legal.data-deletion").await;
+    deletion.assert_ok();
+    deletion.assert_see_html(r#"<p class="mt-1 text-sm text-ink-muted">Cara menghapus akun WeCIC beserta semua data yang disimpan server WeCIC untukmu.</p>"#);
+    deletion.assert_dont_see_html(r#"<p class="mt-3 text-xs text-ink-subtle">"#);
+
+    let layout = app.get("/test-core/legal.layout").await;
+    layout.assert_ok();
+    layout.assert_dont_see_html(r#"<p class="mt-1 text-sm text-ink-muted">"#);
+    layout.assert_dont_see_html(r#"<p class="mt-3 text-xs text-ink-subtle">"#);
+}
+
+#[laravel::test(app = app)]
 async fn remaining_pages_preserve_dynamic_archive_legal_and_portal_content(app: Application) {
     let print = app
         .get("/test-core/archive.print")
