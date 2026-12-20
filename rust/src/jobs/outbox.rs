@@ -11,7 +11,7 @@ use laravel::{db, hash};
 use serde_json::{Value, json};
 
 use crate::actions::{
-    AssignmentTarget, Attachment, AttendanceTarget, Fields, PortalUploadLocks,
+    AssignmentTarget, Attachment, AttendanceTarget, Fields, PortalOutbox, PortalUploadLocks,
     SipandaiSubmissionService, UploadOutcome, UploadTarget,
 };
 use crate::config::portal::PortalConfig;
@@ -168,6 +168,8 @@ pub struct FlushPortalOutboxJob {
     pub follow_ups: bool,
     pub attempt: u32,
     pub run_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 impl FlushPortalOutboxJob {
@@ -184,8 +186,11 @@ impl FlushPortalOutboxJob {
         token: &str,
         owner: &str,
         password: &str,
+        session_id: String,
     ) -> laravel::Result<()> {
-        if !laravel::config().section::<PortalConfig>().outbox.enabled {
+        let config = laravel::config();
+        let config = config.section::<PortalConfig>();
+        if !config.outbox.enabled {
             return Ok(());
         }
         let mut refused = Vec::new();
@@ -223,13 +228,19 @@ impl FlushPortalOutboxJob {
         if !refused.is_empty() {
             store_and_dispatch_notifications(owner, &refused).await?;
         }
-        if PortalOutboxItem::query()
-            .filter(PortalOutboxItem::for_owner(owner))
-            .filter(PortalOutboxItem::pending())
-            .exists()
-            .await?
+        let local_pending = PortalOutbox::new(config)
+            .verify_login_password(owner, password)
+            .await?;
+        if local_pending
+            || PortalOutboxItem::query()
+                .filter(PortalOutboxItem::for_owner(owner))
+                .filter(PortalOutboxItem::pending())
+                .exists()
+                .await?
         {
-            Self::new(token, true).dispatch().await?;
+            let mut job = Self::new(token, true);
+            job.session_id = Some(session_id);
+            job.dispatch().await?;
         }
         Ok(())
     }
@@ -241,6 +252,7 @@ impl FlushPortalOutboxJob {
             follow_ups,
             attempt: attempt.max(1),
             run_id: hex::encode(rand::random::<[u8; 16]>()),
+            session_id: None,
         }
     }
 
@@ -499,14 +511,15 @@ impl FlushPortalOutboxJob {
         }
 
         if self.follow_ups && deferred_count > 0 && self.attempt < Self::MAX_ATTEMPTS {
-            Self::with_attempt(
+            let mut next = Self::with_attempt(
                 self.session_token.clone(),
                 true,
                 self.attempt.saturating_add(1),
-            )
-            .dispatch()
-            .delay(SignedDuration::from_secs(Self::RETRY_DELAY_SECONDS))
-            .await?;
+            );
+            next.session_id.clone_from(&self.session_id);
+            next.dispatch()
+                .delay(SignedDuration::from_secs(Self::RETRY_DELAY_SECONDS))
+                .await?;
         }
 
         Ok(())
@@ -817,14 +830,35 @@ impl FlushPortalOutboxJob {
         let owner_hash = offline.owner_for_username(&session.username);
         let portal = OutboxPortal::new(&config, client, manager);
         self.run_for_owner(&owner_hash, &config, &portal, None)
-            .await
+            .await?;
+        if let Some(session_id) = self.session_id {
+            let outbox = PortalOutbox::new(&config);
+            let runtime = tokio::runtime::Handle::current();
+            laravel::task::spawn_blocking(move || {
+                runtime.block_on(async move {
+                    outbox
+                        .flush(
+                            &portal.submission,
+                            &owner_hash,
+                            &self.session_token,
+                            Some(&session_id),
+                        )
+                        .await
+                        .map_err(|error| laravel::Error::new(500, error))
+                })
+            })
+            .await??;
+        }
+        Ok(())
     }
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         let _ = error;
         if self.follow_ups && self.attempt < Self::MAX_ATTEMPTS {
-            Self::with_attempt(self.session_token, true, self.attempt.saturating_add(1))
-                .dispatch()
+            let mut next =
+                Self::with_attempt(self.session_token, true, self.attempt.saturating_add(1));
+            next.session_id = self.session_id;
+            next.dispatch()
                 .delay(SignedDuration::from_secs(Self::RETRY_DELAY_SECONDS))
                 .await?;
         }
