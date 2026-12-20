@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use laravel::http::{Json, Request, Response};
 use laravel::session::Session;
 use reqwest::Url;
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use serde_json::{Value, json};
 
 use super::{auth, forget_campus, portal_client, token};
@@ -116,6 +116,58 @@ struct FormField {
     required: bool,
 }
 
+fn form_fields(form: ElementRef<'_>) -> BTreeMap<String, FormField> {
+    static FIELDS: LazyLock<Selector> =
+        LazyLock::new(|| Selector::parse("input[name], textarea[name], select[name]").unwrap());
+    let controls: Vec<_> = if form.child_elements().next().is_none()
+        && form
+            .parent()
+            .and_then(ElementRef::wrap)
+            .is_some_and(|parent| {
+                matches!(
+                    parent.value().name(),
+                    "table" | "tbody" | "thead" | "tfoot" | "tr"
+                )
+            }) {
+        std::iter::successors(Some(form), |node| node.parent().and_then(ElementRef::wrap))
+            .take_while(|node| node.value().name() != "table")
+            .flat_map(|node| node.next_siblings())
+            .flat_map(|sibling| sibling.descendants())
+            .filter_map(ElementRef::wrap)
+            .take_while(|node| node.value().name() != "form")
+            .filter(|node| FIELDS.matches(node))
+            .collect()
+    } else {
+        form.select(&FIELDS).collect()
+    };
+    controls
+        .into_iter()
+        .filter_map(|element| {
+            let element = element.value();
+            let name = element.attr("name")?.trim();
+            let kind = element
+                .attr("type")
+                .unwrap_or(if element.name() == "select" {
+                    "select"
+                } else {
+                    "text"
+                })
+                .to_ascii_lowercase();
+            if name.is_empty() || matches!(kind.as_str(), "submit" | "button" | "reset" | "file") {
+                return None;
+            }
+            Some((
+                name.to_owned(),
+                FormField {
+                    kind,
+                    value: element.attr("value").unwrap_or_default().to_owned(),
+                    required: element.attr("required").is_some(),
+                },
+            ))
+        })
+        .collect()
+}
+
 async fn load(token: &str) -> Result<PasswordPage, PortalError> {
     let client = portal_client()?;
     let (_, form_url) = client.endpoint("password_form")?;
@@ -136,38 +188,9 @@ async fn load(token: &str) -> Result<PasswordPage, PortalError> {
     ensure_not_login(&html).map_err(|_| PortalError::SessionExpired)?;
 
     static FORMS: LazyLock<Selector> = LazyLock::new(|| Selector::parse("form").unwrap());
-    static FIELDS: LazyLock<Selector> =
-        LazyLock::new(|| Selector::parse("input[name], textarea[name], select[name]").unwrap());
     let document = Html::parse_document(&html);
     for form in document.select(&FORMS) {
-        let fields = form
-            .select(&FIELDS)
-            .filter_map(|element| {
-                let element = element.value();
-                let name = element.attr("name")?.trim();
-                let kind = element
-                    .attr("type")
-                    .unwrap_or(if element.name() == "select" {
-                        "select"
-                    } else {
-                        "text"
-                    })
-                    .to_ascii_lowercase();
-                if name.is_empty()
-                    || matches!(kind.as_str(), "submit" | "button" | "reset" | "file")
-                {
-                    return None;
-                }
-                Some((
-                    name.to_owned(),
-                    FormField {
-                        kind,
-                        value: element.attr("value").unwrap_or_default().to_owned(),
-                        required: element.attr("required").is_some(),
-                    },
-                ))
-            })
-            .collect::<BTreeMap<_, _>>();
+        let fields = form_fields(form);
         let field_name = |aliases: &[&str]| {
             aliases
                 .iter()
@@ -260,4 +283,41 @@ fn change_confirmed(html: &str) -> bool {
         && ["berhasil", "sukses", "success", "disimpan", "tersimpan"]
             .iter()
             .any(|indicator| text.contains(indicator))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_fields_follow_an_empty_form_between_table_rows() {
+        let document = Html::parse_document(
+            r#"<table>
+            <tr><td><input name="before"></td></tr>
+            <form method="post" action="?mod=student&amp;act=passwordact">
+            <input type="hidden" name="csrf" value="campus-token">
+            <tr><td><input type="password" name="data[passwordold]"></td></tr>
+            <tr><td><input type="password" name="data[password]"></td></tr>
+            <tr><td><input type="password" name="data[konfirm]"></td></tr>
+            </form>
+            <tr><td><form><input name="unrelated"></form></td></tr>
+            </table><input name="outside">"#,
+        );
+        let form = document
+            .select(&Selector::parse("form").unwrap())
+            .next()
+            .unwrap();
+        assert!(form.child_elements().next().is_none());
+        let fields = form_fields(form);
+        assert_eq!(
+            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "csrf",
+                "data[konfirm]",
+                "data[password]",
+                "data[passwordold]"
+            ]
+        );
+        assert_eq!(fields["csrf"].value, "campus-token");
+    }
 }
