@@ -203,9 +203,12 @@ impl CapturePortalFixturesCommand {
     async fn handle(
         self,
         console: &mut Console,
+        app_config: Section<laravel::config::app::App>,
         config: Section<PortalConfig>,
     ) -> laravel::Result<u8> {
-        if std::env::var("APP_ENV").is_ok_and(|env| env.eq_ignore_ascii_case("production")) {
+        if app_config.env.as_str().eq_ignore_ascii_case("production")
+            || std::env::var("APP_ENV").is_ok_and(|env| env.eq_ignore_ascii_case("production"))
+        {
             console.error("portal:capture-fixtures may not run in production.");
             return Ok(1);
         }
