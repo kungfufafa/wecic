@@ -116,6 +116,60 @@ async fn seed_campus(token: &str) {
 }
 
 #[laravel::test(app = app)]
+async fn meetings_add_from_snapshot_and_sync_requires_class_parameters(app: Application) {
+    use laravel::db::{self, values};
+
+    seed_campus("course-meeting").await;
+    let key = format!("portal_owner_{}", hash_sanctum_token("course-meeting"));
+    laravel::cache::put(&key, "student_meeting", 1.hours())
+        .await
+        .unwrap();
+    laravel::cache::put(
+        r#"notebook:portal-snapshot:student_meeting:meeting_detail:{"courses_id":"77","meeting_id":"80"}"#,
+        json!({"found":true,"meeting_info":{"breadcrumb":"Kelas Databases > Pertemuan 4"},
+            "materials":{"main_topic":"Pokok Bahasan: Indexes","main_description":"A B-tree supports range scans."}}),
+        1.hours(),
+    ).await.unwrap();
+    let session = json!({"campus_session_token":"course-meeting","_token":"csrf"});
+    let post = |path| {
+        app.post(path)
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+    };
+    post("/api/v1/notebooks/meetings")
+        .json(json!({}))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.meeting_id.0", "Pertemuan belum dipilih.");
+    let meeting = json!({"courses_id":"77","meeting_id":"80"});
+    post("/api/v1/notebooks/meetings")
+        .json(meeting.clone())
+        .await
+        .assert_status(201)
+        .assert_json_path("data.notebook.title", "Databases")
+        .assert_json_path("data.meeting.meeting_number", 4)
+        .assert_json_path("data.sources.0.status", "ready");
+    post("/api/notebooks/meetings")
+        .json(meeting)
+        .await
+        .assert_status(201)
+        .assert_json_path("message", "Catatan pertemuan diperbarui di notebook.")
+        .assert_json_path("data.notebook.meetings_count", 1);
+    post("/api/notebooks/1/meetings/sync").await.assert_status(422)
+        .assert_json_path("message","Kelas notebook ini belum dikenal. Buka halaman Kuliah dulu agar daftar kelas tersimpan.");
+    db::table("notebooks")
+        .update(values! {"class_params":json!({"id":"44","course_id":"77","dosen_id":"22"})})
+        .await
+        .unwrap();
+    let _queue = laravel::queue::fake();
+    post("/api/v1/notebooks/1/meetings/sync")
+        .await
+        .assert_status(202)
+        .assert_json_path("data.status", "queued")
+        .assert_json_path("data.notebook_id", 1);
+}
+
+#[laravel::test(app = app)]
 async fn notebook_update_selects_owned_sources_and_delete_clears_course(app: Application) {
     use laravel::db::{self, col, values};
 

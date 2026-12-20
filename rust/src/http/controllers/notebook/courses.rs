@@ -1,14 +1,24 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use jiff::ToSpan;
 use laravel::db::{self, values};
 use laravel::http::{Request, Response};
-use laravel::{Result, cache};
+use laravel::queue::{Queueable, job};
+use laravel::{Result, cache, crypt, report};
 use regex::Regex;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::config::portal::PortalConfig;
-use crate::models::{Notebook, NotebookSource, PortalArchiveVersion, PortalArchivedFile};
+use crate::extractors::classes::{extract_class_detail, extract_meeting_detail};
+use crate::http::middleware::{EnsurePortalOnline, PortalSession};
+use crate::models::{
+    Notebook, NotebookDismissal, NotebookSource, PortalArchiveVersion, PortalArchivedFile,
+};
+use crate::notebook::documents::SourcePage;
+use crate::portal::{PortalClient, PortalConnection, PortalError, PortalSessionManager};
 
 use super::{
     auth::owner, finish, ingestion, input, invalid, iso, library, notebooks, owned_notebook,
@@ -17,6 +27,11 @@ use super::{
 
 static TOPIC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:Pokok\s+Bahasan|Materi|Topik)\s*:\s*").unwrap());
+static NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)pertemuan\s*(?:ke\s*)?-?\s*(\d{1,2})").unwrap());
+static CLASS_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Kelas\s+([^>]+?)(?:\s*>|$)").unwrap());
+const FULL: &str = "Notebook mata kuliah ini sudah mencapai batas jumlah sumber. Hapus sumber yang tidak perlu dulu.";
 
 pub(super) fn enabled() -> bool {
     let config = library::limits();
@@ -51,6 +66,8 @@ fn params(params: &Value) -> Value {
             .filter_map(|(key, value)| {
                 scalar(value).map(|value| (key.clone(), Value::String(value)))
             })
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
             .collect(),
     )
 }
@@ -440,4 +457,605 @@ pub(crate) async fn meetings(request: Request) -> Response {
     }
     .await;
     finish(result, "Gagal memuat daftar pertemuan")
+}
+
+fn portal() -> Result<(PortalConfig, PortalClient, PortalSessionManager)> {
+    let config = laravel::config().section::<PortalConfig>().clone();
+    let client = PortalClient::new(config.clone())?;
+    Ok((config, client.clone(), PortalSessionManager::new(client)))
+}
+
+async fn connection(manager: &PortalSessionManager, token: &str) -> Result<PortalConnection> {
+    manager
+        .connection(token)
+        .await?
+        .ok_or_else(|| PortalError::SessionExpired.into())
+}
+
+async fn fetch(
+    connection: &PortalConnection,
+    owner: &str,
+    dataset: &str,
+    parameters: &Value,
+) -> Result<Value> {
+    let config = laravel::config().section::<PortalConfig>().clone();
+    let key = if dataset == "class_detail" {
+        "course_materials"
+    } else {
+        "discussion"
+    };
+    let endpoint = config
+        .endpoints
+        .get(key)
+        .ok_or(PortalError::InvalidConfiguration)?;
+    let mut url = Url::parse(&endpoint.url).map_err(|_| PortalError::InvalidConfiguration)?;
+    url.set_query(None);
+    url.query_pairs_mut().extend_pairs(&endpoint.default_query);
+    for (key, value) in params(parameters).as_object().into_iter().flatten() {
+        let key = if key == "meeting_id" { "id" } else { key };
+        if endpoint
+            .required_params
+            .iter()
+            .any(|parameter| parameter == key)
+        {
+            url.query_pairs_mut()
+                .append_pair(key, value.as_str().unwrap_or_default());
+        }
+    }
+    let response = connection.get(url).await?;
+    let url = response.url().to_string();
+    let html = response
+        .text()
+        .await
+        .map_err(|_| PortalError::InvalidResponse)?;
+    let detail = if dataset == "class_detail" {
+        extract_class_detail(&html, &url)
+    } else {
+        extract_meeting_detail(&html, &url)
+    };
+    cache::put(
+        &snapshot_key(owner, dataset, parameters),
+        &detail,
+        std::time::Duration::from_secs(config.sync.snapshot_retention),
+    )
+    .await?;
+    Ok(detail)
+}
+
+fn meeting_number(detail: &Value) -> Option<i64> {
+    [
+        &detail["materials"]["assignment_topic"],
+        &detail["materials"]["main_topic"],
+        &detail["conformity_info"]["description"],
+        &detail["meeting_info"]["breadcrumb"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find_map(|text| NUMBER.captures(text)?.get(1)?.as_str().parse().ok())
+}
+
+fn note_text(notebook: &Notebook, detail: &Value) -> (String, String) {
+    let materials = &detail["materials"];
+    let topic = clean(materials["main_topic"].as_str().unwrap_or_default());
+    let mut title =
+        meeting_number(detail).map_or_else(|| "Pertemuan".into(), |n| format!("Pertemuan {n}"));
+    if !topic.is_empty() {
+        title.push_str(&format!(" · {topic}"));
+    }
+    let mut lines = vec![title.clone()];
+    let code = notebook
+        .course_code
+        .as_ref()
+        .map(|code| format!("({code})"));
+    let course = [notebook.course_name.as_deref(), code.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let schedule = &detail["schedule_info"];
+    let start = nonblank(&schedule["start_time"]).map(|time| format!("pukul {time}"));
+    let schedule = [nonblank(&schedule["date"]), start.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (label, value) in [
+        ("Mata kuliah", course.as_str()),
+        (
+            "Dosen",
+            nonblank(&detail["lecturer_info"]["name"]).unwrap_or_default(),
+        ),
+        ("Jadwal", schedule.as_str()),
+    ] {
+        if !value.is_empty() {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    let description = nonblank(&materials["main_description"]);
+    if !topic.is_empty() || description.is_some() {
+        lines.push(format!(
+            "\nPokok bahasan: {}",
+            if topic.is_empty() { "-" } else { topic }
+        ));
+        if let Some(description) = description {
+            lines.push(format!("Uraian pokok pembahasan:\n{description}"));
+        }
+    }
+    let assignment = nonblank(&materials["assignment_topic"]);
+    let due = nonblank(&materials["assignment_instructions"])
+        .or_else(|| nonblank(&detail["assignment_info"]["deadline"]));
+    let upload = nonblank(&detail["instructions"]["deadline_text"]);
+    let file = nonblank(&materials["assignment_material_iframe"]).is_some();
+    if assignment.is_some() || due.is_some() || upload.is_some() || file {
+        lines.push(format!(
+            "\nTugas pertemuan ini: {}",
+            assignment.unwrap_or("ada tugas yang harus dikumpulkan")
+        ));
+        if let Some(due) = due {
+            lines.push(format!("Tenggat (due date): {due}"));
+        }
+        if let Some(upload) = upload.filter(|value| Some(*value) != due) {
+            lines.push(format!("Batas waktu unggah: {upload}"));
+        }
+        if file {
+            lines.push("Soal/latihan tersedia sebagai berkas PDF (lihat sumber \"Latihan / tugas\" pertemuan ini).".into());
+        }
+    }
+    if nonblank(&materials["main_material_iframe"]).is_some() {
+        lines.push(
+            "\nModul materi tersedia sebagai berkas PDF (lihat sumber \"Materi\" pertemuan ini)."
+                .into(),
+        );
+    }
+    (title.chars().take(255).collect(), lines.join("\n"))
+}
+
+async fn existing_meeting(notebook: &Notebook, id: &str) -> Result<Option<NotebookSource>> {
+    notebook
+        .meeting_sources()
+        .filter(NotebookSource::meeting_id.eq(id))
+        .first()
+        .await
+}
+
+async fn save_meeting(
+    notebook: &Notebook,
+    existing: Option<NotebookSource>,
+    id: &str,
+    detail: &Value,
+) -> Result<Vec<i64>> {
+    let now = laravel::now().timestamp();
+    let (title, text) = note_text(notebook, detail);
+    let fields = values! {"title":title,"meeting_number":meeting_number(detail),"mime":"text/plain",
+    "status":NotebookSource::STATUS_PROCESSING,"updated_at":now};
+    let source = if let Some(existing) = existing {
+        db::table("notebook_sources")
+            .filter(NotebookSource::id.eq(existing.id))
+            .update(fields)
+            .await?;
+        existing.id
+    } else {
+        db::table("notebook_sources")
+            .insert_get_id(
+                fields
+                    .set("notebook_id", notebook.id)
+                    .set("kind", NotebookSource::KIND_MEETING)
+                    .set("meeting_id", id)
+                    .set("created_at", now),
+                "id",
+            )
+            .await?
+    };
+    library::index(
+        notebook.id,
+        source,
+        vec![SourcePage { page: None, text }],
+        false,
+        None,
+    )
+    .await?;
+    let files = PortalArchivedFile::query()
+        .filter(
+            PortalArchivedFile::for_owner(&notebook.owner_hash)
+                & PortalArchivedFile::meeting_id.eq(id),
+        )
+        .order_by(PortalArchivedFile::kind.asc())
+        .get()
+        .await?;
+    let mut sources = vec![source];
+    for file in files {
+        if let Some(id) = ingestion::add_archive(notebook, &file, false).await? {
+            sources.push(id);
+        }
+    }
+    sources.extend(attach_rps(notebook).await?);
+    db::table("notebooks")
+        .filter(Notebook::id.eq(notebook.id))
+        .update(values! {"updated_at":now})
+        .await?;
+    Ok(sources)
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct CourseFile {
+    kind: String,
+    url: String,
+    title: Option<String>,
+    meeting_id: Option<String>,
+    number: Option<i64>,
+}
+
+fn candidates(client: &PortalClient, id: &str, detail: &Value) -> Vec<CourseFile> {
+    let m = &detail["materials"];
+    let r = &detail["rps_info"];
+    let mut seen = HashSet::new();
+    [
+        ("modul", &m["main_material_iframe"], &m["main_topic"]),
+        (
+            "latihan",
+            &m["assignment_material_iframe"],
+            &m["assignment_topic"],
+        ),
+        ("rps", &r["file_link"], &r["file_text"]),
+    ]
+    .into_iter()
+    .filter_map(|(kind, reference, title)| {
+        let url = client
+            .guard()
+            .campus_file_url(reference.as_str()?)?
+            .to_string();
+        seen.insert(url.clone()).then(|| CourseFile {
+            kind: kind.into(),
+            url,
+            title: nonblank(title).map(|value| value.chars().take(255).collect()),
+            meeting_id: (kind != "rps").then(|| id.into()),
+            number: if kind == "rps" {
+                None
+            } else {
+                meeting_number(detail)
+            },
+        })
+    })
+    .collect()
+}
+
+async fn archive_files(
+    config: &PortalConfig,
+    connection: &PortalConnection,
+    notebook: &Notebook,
+    files: Vec<CourseFile>,
+) -> Result<()> {
+    if !config.archive.enabled
+        || !config.archive.files.enabled
+        || !notebook.owner_hash.starts_with("student_")
+    {
+        return Ok(());
+    }
+    let disk = laravel::storage::disk(&config.archive.files.disk)?;
+    let mut seen = HashSet::new();
+    for file in files {
+        if !seen.insert(file.url.clone()) {
+            continue;
+        }
+        let known = PortalArchivedFile::query().filter(
+            PortalArchivedFile::for_owner(&notebook.owner_hash)
+                & PortalArchivedFile::source_url.eq(file.url.as_str()),
+        );
+        let result = async {
+            if let Some(found) = known.clone().first().await?
+                && disk.exists(&blob(&found.sha256)).await? { return Ok(()); }
+            let mut response = connection.get_campus_file(&file.url).await?;
+            let limit = config.archive.files.max_file_size;
+            if response.content_length().is_some_and(|size| size > limit) { return Err(laravel::abort(413)); }
+            let mime = response.headers().get("content-type").and_then(|value| value.to_str().ok()).and_then(|value| value.split(';').next())
+                .unwrap_or("application/octet-stream").trim().to_owned();
+            if mime.to_ascii_lowercase().starts_with("text/html") { return Err(PortalError::InvalidResponse.into()); }
+            let filename = response.headers().get("content-disposition").and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').find_map(|part| part.trim().strip_prefix("filename=")))
+                .map(|value| value.trim_matches('"')).or_else(|| response.url().path_segments()?.next_back())
+                .unwrap_or("berkas.pdf").rsplit(['/','\\']).next().unwrap_or("berkas.pdf").chars().take(255).collect::<String>();
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| PortalError::Connection)? {
+                if bytes.len() as u64 + chunk.len() as u64 > limit { return Err(laravel::abort(413)); }
+                bytes.extend_from_slice(&chunk);
+            }
+            if bytes.is_empty() { return Err(PortalError::InvalidResponse.into()); }
+            let hash = hex::encode(Sha256::digest(&bytes));
+            let size = bytes.len() as i64;
+            let now = laravel::now().timestamp();
+            cache::lock(&format!("portal-archive-blob:{hash}"),30.seconds())?.block(5.seconds()).get(|| async {
+                let path = blob(&hash);
+                if !disk.exists(&path).await? { disk.put(&path,bytes).await?; }
+                db::table("portal_archived_files").upsert(values! {
+                    "owner_hash":notebook.owner_hash.as_str(),"source_url":file.url.as_str(),
+                    "course_key":notebook.course_key.clone(),"course_name":notebook.course_name.clone(),"meeting_id":file.meeting_id,
+                    "meeting_number":file.number,"kind":file.kind,"title":file.title,"filename":filename,"mime":mime.chars().take(127).collect::<String>(),
+                    "size":size,"sha256":hash.as_str(),"archived_at":now,"created_at":now,"updated_at":now,
+                },["owner_hash","source_url"],["course_key","course_name","meeting_id","meeting_number","kind","title","filename","mime","size","sha256","archived_at","updated_at"]).await?;
+                Ok(())
+            }).await?;
+            if let Some(file) = known.first().await? { ingestion::add_archive(notebook,&file,false).await?; }
+            Ok::<_,laravel::Error>(())
+        }.await;
+        if let Err(error) = result {
+            report(error);
+        }
+    }
+    Ok(())
+}
+
+fn blob(hash: &str) -> String {
+    format!(
+        "portal-archive/{}/{hash}",
+        hash.chars().take(2).collect::<String>()
+    )
+}
+
+#[derive(Queueable)]
+struct ArchiveFiles {
+    notebook: i64,
+    token: String,
+    files: Vec<CourseFile>,
+}
+
+#[job(name = "notebook.archive-meeting-files", queue = "background", tries = 1, timeout = 300.seconds())]
+impl ArchiveFiles {
+    async fn handle(self) -> Result<()> {
+        let Some(notebook) = Notebook::find(self.notebook).await? else {
+            return Ok(());
+        };
+        let (config, _, manager) = portal()?;
+        let connection = connection(&manager, &crypt::decrypt_string(&self.token)?).await?;
+        archive_files(&config, &connection, &notebook, self.files).await
+    }
+}
+
+pub(crate) async fn add_meeting(mut request: Request) -> Response {
+    let result = async {
+        let body = input(&mut request).await?;
+        let mut errors = Vec::new();
+        for (key,required,invalid) in [
+            ("meeting_id","Pertemuan belum dipilih.","Id pertemuan tidak valid."),
+            ("courses_id","Mata kuliah pertemuan ini tidak diketahui.","Id mata kuliah tidak valid."),
+        ] {
+            match body[key].as_str().map(str::trim) {
+                Some(value) if digits(value) && value.len() <= 64 => (),
+                Some("") => errors.push((key,required)),
+                None if body[key].is_null() => errors.push((key,required)),
+                _ => errors.push((key,invalid)),
+            }
+        }
+        if !errors.is_empty() { return Ok(invalid(&errors)); }
+        let id = body["meeting_id"].as_str().unwrap_or_default().trim();
+        let key = body["courses_id"].as_str().unwrap_or_default().trim();
+        let owner = owner(&request).await?;
+        let token = super::auth::token(&request)?;
+        let (config,client,manager) = portal()?;
+        let parameters = json!({"meeting_id":id,"courses_id":key});
+        let detail = if let Some(detail) = snapshot(&owner,"meeting_detail",&parameters).await? {
+            detail
+        } else if let Some(detail) = archive(&owner,"meeting_detail",&parameters).await? {
+            detail
+        } else {
+            if manager.get_session(&token).await?.is_some_and(|session| session.is_offline) {
+                return Ok(EnsurePortalOnline::<super::auth::CampusStatus>::offline_response());
+            }
+            fetch(&connection(&manager,&token).await?,&owner,"meeting_detail",&parameters).await?
+        };
+        if detail["found"] == false {
+            return Ok(status(404,"Pertemuan tidak ditemukan. Periksa kembali link yang kamu buka.",None));
+        }
+        let details = match course_description(&owner,key).await? {
+            Some(details) => details,
+            None => {
+                let name = detail["meeting_info"]["breadcrumb"].as_str().and_then(|text| CLASS_NAME.captures(text))
+                    .and_then(|cap| cap.get(1)).map(|name| name.as_str().trim().to_owned()).filter(|name| !name.is_empty());
+                json!({"course_name":if name.is_some() { name } else { archived_name(&owner,key).await? }})
+            }
+        };
+        let (notebook,_) = course_notebook(&owner,key,&details).await?;
+        let existing = existing_meeting(&notebook,id).await?;
+        if existing.is_none() && notebook.sources().count().await? >= library::source_limit(&notebook) as u64 {
+            return Ok(status(422,FULL,None));
+        }
+        let was_added = existing.is_some();
+        notebook.dismissals().filter(NotebookDismissal::kind.eq(NotebookDismissal::KIND_MEETING)
+            & NotebookDismissal::reference.eq(id)).delete().await?;
+        let ids = save_meeting(&notebook,existing,id,&detail).await?;
+        let files = candidates(&client,id,&detail);
+        let known = if files.is_empty() { 0 } else {
+            PortalArchivedFile::query().filter(PortalArchivedFile::for_owner(&owner) &
+                PortalArchivedFile::source_url.is_in(files.iter().map(|file| file.url.as_str()).collect::<Vec<_>>())).count().await?
+        };
+        let queued = (files.len() as u64).saturating_sub(known);
+        if config.archive.enabled && config.archive.files.enabled && owner.starts_with("student_") && !files.is_empty()
+            && let Err(error) = (ArchiveFiles { notebook:notebook.id,token:crypt::encrypt_string(&token)?,files }).dispatch().await {
+            report(error);
+        }
+        ingestion::read_waiting(&notebook).await?;
+        let notebook = Notebook::find(notebook.id).await?.unwrap_or(notebook);
+        let sources = notebook.sources().filter(NotebookSource::id.is_in(ids.clone())).get().await?;
+        let note = sources.iter().find(|source| source.id == ids[0]).ok_or_else(|| laravel::abort(404))?;
+        let rows = ids.iter().filter_map(|id| sources.iter().find(|source| source.id == *id)).map(super::sources::payload).collect::<Vec<_>>();
+        Ok(status(201,if was_added { "Catatan pertemuan diperbarui di notebook." } else { "Pertemuan masuk ke notebook." },Some(json!({
+            "notebook":notebooks::payload(&notebook).await?,"sources":rows,"meeting":{
+                "meeting_id":id,"meeting_number":note.meeting_number,"title":note.title,"queued_files":queued,
+            },
+        }))))
+    }.await;
+    finish(result, "Gagal memasukkan pertemuan ke notebook")
+}
+
+#[derive(Queueable)]
+struct SyncMeetings {
+    notebook: i64,
+    session: String,
+    token: String,
+}
+
+#[job(name = "notebook.sync-course-meetings", queue = "background", tries = 1, timeout = 600.seconds(), unique_for = 600.seconds())]
+impl SyncMeetings {
+    fn unique_id(&self) -> String {
+        self.notebook.to_string()
+    }
+
+    async fn handle(self) -> Result<()> {
+        let Some(mut notebook) = Notebook::find(self.notebook).await? else {
+            return Ok(());
+        };
+        let Some(parameters) = notebook
+            .class_params
+            .as_ref()
+            .filter(|parameters| !parameters["id"].is_null())
+        else {
+            return Ok(());
+        };
+        if notebook.kind != Notebook::KIND_COURSE {
+            return Ok(());
+        }
+        let (config, client, manager) = portal()?;
+        let token = crypt::decrypt_string(&self.token)?;
+        let Ok(connection) = connection(&manager, &token).await else {
+            return Ok(());
+        };
+        let detail = match fetch(
+            &connection,
+            &notebook.owner_hash,
+            "class_detail",
+            parameters,
+        )
+        .await
+        {
+            Ok(detail) => detail,
+            Err(error) => {
+                report(error);
+                self.announce(
+                    &token,
+                    "Pertemuan kelas belum bisa dimasukkan ke notebook. Coba lagi nanti.",
+                )
+                .await;
+                return Ok(());
+            }
+        };
+        if let Some(key) = &notebook.course_key {
+            notebook = course_notebook(&notebook.owner_hash,key,&json!({
+                "course_name":detail["course_info"]["name"],"course_code":detail["course_info"]["code"],
+                "lecturer_name":detail["lecturer_info"]["name"],
+            })).await?.0;
+        }
+        let mut files = Vec::new();
+        let mut added = 0;
+        let mut full = false;
+        for material in detail["course_materials"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(
+                library::limits()
+                    .course_notebooks
+                    .max_meetings_per_sync
+                    .max(1),
+            )
+        {
+            let Some((id, key)) = meeting_params(material) else {
+                continue;
+            };
+            if notebook
+                .dismissals()
+                .filter(
+                    NotebookDismissal::kind.eq(NotebookDismissal::KIND_MEETING)
+                        & NotebookDismissal::reference.eq(id.as_str()),
+                )
+                .exists()
+                .await?
+            {
+                continue;
+            }
+            let existing = existing_meeting(&notebook, &id).await?;
+            if existing.is_none()
+                && notebook.sources().count().await? >= library::source_limit(&notebook) as u64
+            {
+                full = true;
+                break;
+            }
+            let parameters = json!({"meeting_id":id,"courses_id":key});
+            match fetch(
+                &connection,
+                &notebook.owner_hash,
+                "meeting_detail",
+                &parameters,
+            )
+            .await
+            {
+                Ok(meeting) if meeting["found"] != false => {
+                    if let Err(error) = save_meeting(&notebook, existing, &id, &meeting).await {
+                        report(error);
+                        continue;
+                    }
+                    files.extend(candidates(&client, &id, &meeting));
+                    added += 1;
+                }
+                Ok(_) => (),
+                Err(error) => report(error),
+            }
+            if config.sync.bulk_request_delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    config.sync.bulk_request_delay,
+                ))
+                .await;
+            }
+        }
+        archive_files(&config, &connection, &notebook, files).await?;
+        ingestion::read_waiting(&notebook).await?;
+        let mut message = if added > 0 {
+            format!(
+                "{added} pertemuan masuk ke notebook \"{}\". Berkas materinya dibaca di background.",
+                notebook.title
+            )
+        } else {
+            "Belum ada pertemuan yang bisa dimasukkan ke notebook ini.".into()
+        };
+        if full {
+            message.push_str(" Batas jumlah sumber notebook tercapai; hapus sumber yang tidak perlu untuk menambah pertemuan lain.");
+        }
+        self.announce(&token, &message).await;
+        Ok(())
+    }
+}
+
+impl SyncMeetings {
+    async fn announce(&self, token: &str, message: &str) {
+        let config = laravel::config();
+        let fingerprint = super::auth::fingerprint(
+            token,
+            config.app.key.as_deref().unwrap_or("campus-observability"),
+        );
+        let payload = json!({
+            "occurred_at":iso(laravel::now().timestamp()),"session_fingerprint":fingerprint,
+            "cache_keys":["/api/notebooks",format!("/api/notebooks/{}",self.notebook),format!("/api/notebooks/{}/meetings",self.notebook),"/api/archive","/api/archive/files"],
+            "sync_keys":["notebook-show","archive-index","archive-files"],"message":message,"urgency":"info",
+        });
+        if let Err(error) = laravel::broadcast::private(format!("portal.session.{}", self.session))
+            .send_now("portal.data.invalidated", payload)
+            .await
+        {
+            report(error);
+        }
+    }
+}
+
+pub(crate) async fn sync_meetings(request: Request) -> Response {
+    let result = async {
+        let Some(id) = route_id(&request,"notebook") else { return Ok(status(404,"Endpoint tidak ditemukan.",None)); };
+        let Some(notebook) = owned_notebook(&request,id).await? else { return Ok(status(404,"Notebook tidak ditemukan.",None)); };
+        if notebook.kind != Notebook::KIND_COURSE || notebook.class_params.as_ref().is_none_or(|params| params["id"].is_null()) {
+            return Ok(status(422,"Kelas notebook ini belum dikenal. Buka halaman Kuliah dulu agar daftar kelas tersimpan.",None));
+        }
+        let session = PortalSession::of(&request).ok_or_else(|| laravel::abort(401))?;
+        let token = crypt::encrypt_string(&super::auth::token(&request)?)?;
+        (SyncMeetings { notebook:id,session:session.id(),token }).dispatch().await?;
+        Ok(status(202,"Semua pertemuan sedang dimasukkan ke notebook. Kamu akan diberi tahu saat selesai.",
+            Some(json!({"status":"queued","notebook_id":id}))))
+    }.await;
+    finish(result, "Gagal menyinkronkan pertemuan")
 }

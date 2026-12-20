@@ -10,7 +10,7 @@ use crate::http::controllers::notebook::{
     consent, courses, messages, notebooks, review, settings, sources,
 };
 use crate::http::middleware::{
-    PortalSessionMiddleware, StartPortalSession, VerifyCsrfTokenMiddleware,
+    EnsurePortalOnline, PortalSessionMiddleware, StartPortalSession, VerifyCsrfTokenMiddleware,
 };
 use crate::http::rate_limit::PortalRateLimiter;
 
@@ -60,6 +60,16 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
                 route.post("/notebooks/course", courses::store);
                 route.get("/notebooks/{notebook}", notebooks::show);
                 route.get("/notebooks/{notebook}/meetings", courses::meetings);
+                route
+                    .post("/notebooks/meetings", courses::add_meeting)
+                    .middleware(PortalRateLimiter::NotebookSources);
+                route
+                    .post(
+                        "/notebooks/{notebook}/meetings/sync",
+                        courses::sync_meetings,
+                    )
+                    .middleware(EnsurePortalOnline::new(portal.clone()))
+                    .middleware(PortalRateLimiter::Action);
                 route
                     .post(
                         "/notebooks/{notebook}/notes/{message}/source",

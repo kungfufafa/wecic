@@ -130,7 +130,7 @@ pub(super) async fn owner(request: &Request) -> Result<String> {
     Ok(format!("session_{}", fingerprint(&token, secret)))
 }
 
-fn fingerprint(value: &str, secret: &str) -> String {
+pub(super) fn fingerprint(value: &str, secret: &str) -> String {
     let mut key = [0; 64];
     let secret = secret.as_bytes();
     if secret.len() > key.len() {
