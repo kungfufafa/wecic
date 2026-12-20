@@ -56,15 +56,17 @@ The worker consumes only the Rust queue, and `schedule:work` should have one
 Rust replica. Verify both processes stay up without errors; smoke-test actual
 job execution when Rust jobs are registered. Keep PHP Horizon and cron active.
 
-With `base=http://127.0.0.1:${PROXY_HTTP_PORT:-8080}`, check:
+Set `base=http://127.0.0.1:${PROXY_HTTP_PORT:-8080}` and set `site` to the
+hostname in `APP_URL` (for example, `mycic.example.ac.id`). Send that Host
+header when probing the local proxy: Rust's normal routes reject untrusted hosts.
 
 | Command | Expected |
 | --- | --- |
 | `curl -fsS "$base/proxy-health"` | `OK`: nginx liveness only |
-| `curl -fsSi "$base/up"` | 200 from `php_backend` |
-| `curl -fsSi "$base/rust/up"` | 200 from `rust_backend`, rewritten to Rust `/up` (also the web container health check) |
-| `curl -fsSi "$base/api/v1/health"` | 200 from `rust_backend`, JSON with `"runtime":"laravel-rust"` |
-| `curl -fsSi "$base/rust/status"` | 200 from `rust_backend`, rendered Rust HTML |
+| `curl -fsSi -H "Host: $site" "$base/up"` | 200 from `php_backend` |
+| `curl -fsSi -H "Host: $site" "$base/rust/up"` | 200 from `rust_backend`, rewritten to Rust `/up` (also the web container health check) |
+| `curl -fsSi -H "Host: $site" "$base/api/v1/health"` | 200 from `rust_backend`, JSON with `"runtime":"laravel-rust"` |
+| `curl -fsSi -H "Host: $site" "$base/rust/status"` | 200 from `rust_backend`, rendered Rust HTML |
 
 These HTTP probes don't verify DB or Redis operations. Verify those independently
 and exercise representative PHP routes through nginx before putting it on the
