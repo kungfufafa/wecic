@@ -3,6 +3,7 @@ use laravel::prelude::*;
 
 use crate::http::middleware::VerifyCsrfTokenMiddleware;
 use crate::http::rate_limit::PortalRateLimiter;
+use crate::http::web_portal::RequireCampus;
 
 #[path = "../http/controllers/web/mod.rs"]
 mod web;
@@ -14,7 +15,7 @@ pub(crate) fn routes(route: &mut Router) {
     route.get("/bantuan", web::legal::support);
     route.get("/hapus-data", web::legal::data_deletion);
 
-    route.middleware(web::RequirePortalSession).group(|route| {
+    route.middleware(RequireCampus).group(|route| {
         route.get("/password", web::auth::password);
         route.get("/notebook", web::notebook::index);
         route.get("/notebook/ulasan", web::notebook::review);
@@ -22,7 +23,7 @@ pub(crate) fn routes(route: &mut Router) {
     });
     route
         .get("/notebook/{id}", web::notebook::show)
-        .middleware((web::notebook::NumericNotebookId, web::RequirePortalSession));
+        .middleware((web::notebook::NumericNotebookId, RequireCampus));
 
     route
         .prefix("/api/auth")

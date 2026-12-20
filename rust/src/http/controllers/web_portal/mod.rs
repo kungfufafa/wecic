@@ -118,12 +118,12 @@ fn access(request: &Request) -> Result<&DatasetAccess> {
         .ok_or_else(|| abort(500))
 }
 
-fn render(request: &Request, template: &str, values: Value) -> Result<View> {
+pub(crate) fn view_context(request: &Request) -> Result<Value> {
     let config = laravel::config();
     let portal = config.section::<PortalConfig>();
     let owner = access(request)?.owner();
     let cache_owner = Sha256::digest(format!("device-cache|{owner}"));
-    let mut context = json!({
+    Ok(json!({
         "app_name": config.app.name,
         "app_timezone": "Asia/Jakarta",
         "campus_base": portal.base_url,
@@ -132,7 +132,11 @@ fn render(request: &Request, template: &str, values: Value) -> Result<View> {
         "refreshable_datasets": portal.datasets.iter()
             .filter_map(|(name, settings)| (!settings.parameterized).then_some(name))
             .collect::<Vec<_>>(),
-    });
+    }))
+}
+
+fn render(request: &Request, template: &str, values: Value) -> Result<View> {
+    let mut context = view_context(request)?;
     if let (Some(context), Value::Object(values)) = (context.as_object_mut(), values) {
         context.extend(values);
     }

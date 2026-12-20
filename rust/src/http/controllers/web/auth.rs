@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
-use laravel::http::{IntoMiddleware, Response};
-use laravel::session::Session;
+use laravel::http::{IntoMiddleware, Request, Response};
 use laravel::view::{View, view};
 use serde_json::Value;
 
-use super::{Campus, protected_view_context};
+use super::Campus;
 use crate::http::middleware::{EnsurePortalOnline, PortalSessionMiddleware};
 pub(super) use crate::http::portal::{ENDED_SESSION as ENDED, NO_SESSION as MISSING};
+use crate::http::web_portal::view_context;
 
-pub(crate) async fn password(session: Session) -> View {
-    view("auth.password", protected_view_context(&session))
+pub(crate) async fn password(request: Request) -> laravel::Result<View> {
+    Ok(view("auth.password", view_context(&request)?))
 }
 
 pub(super) fn success(message: &str, valid: bool, data: Option<Value>) -> Response {

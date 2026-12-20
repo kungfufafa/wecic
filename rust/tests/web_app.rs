@@ -188,13 +188,19 @@ async fn valid_campus_session_renders_password_and_all_notebook_templates(app: A
         .unwrap()
         .as_str()
         .unwrap();
+    let dashboard = app.get("/dashboard").with_cookies_from(&signed_in).await;
+    dashboard.assert_ok();
+    let html = dashboard.text();
+    let (_, marker) = html.split_once(r#"data-cache-owner=""#).unwrap();
+    let (cache_owner, _) = marker.split_once('"').unwrap();
+    assert_eq!(cache_owner.len(), 32);
     for &(path, page) in PROTECTED {
         let response = app.get(path).with_cookies_from(&signed_in).await;
         assert_page(&response, page);
         response
             .assert_see_html(&format!(r#"data-session-id="{session_id}""#))
             .assert_see_html(r#"data-portal-offline="0""#)
-            .assert_dont_see_html(r#"data-cache-owner="""#)
+            .assert_see_html(&format!(r#"data-cache-owner="{cache_owner}""#))
             .assert_dont_see(token);
         if page == "notebook-show" {
             response

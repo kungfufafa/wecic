@@ -1,22 +1,22 @@
 use laravel::http::{Middleware, Next, Request, Response};
-use laravel::session::Session;
 use laravel::view::{View, view};
 use laravel::{Result, abort};
 use serde_json::json;
 
-use super::{notebook_ai, protected_view_context};
+use super::notebook_ai;
+use crate::http::web_portal::view_context;
 
-pub(crate) async fn index(session: Session) -> View {
-    let mut context = protected_view_context(&session);
+pub(crate) async fn index(request: Request) -> Result<View> {
+    let mut context = view_context(&request)?;
     context["notebookAi"] = notebook_ai::context();
-    view("notebook.index", context)
+    Ok(view("notebook.index", context))
 }
 
-pub(crate) async fn show(session: Session, request: Request) -> Result<View> {
+pub(crate) async fn show(request: Request) -> Result<View> {
     let id = request
         .extension::<NotebookId>()
         .ok_or_else(|| abort(404))?;
-    let mut context = protected_view_context(&session);
+    let mut context = view_context(&request)?;
     context["notebookId"] = json!(id.0);
     context["notebookAi"] = notebook_ai::context();
     context["askModes"] = json!({
@@ -27,12 +27,12 @@ pub(crate) async fn show(session: Session, request: Request) -> Result<View> {
     Ok(view("notebook.show", context))
 }
 
-pub(crate) async fn review(session: Session) -> View {
-    view("notebook.review", protected_view_context(&session))
+pub(crate) async fn review(request: Request) -> Result<View> {
+    Ok(view("notebook.review", view_context(&request)?))
 }
 
-pub(crate) async fn ai_settings(session: Session) -> View {
-    view("notebook.ai-settings", protected_view_context(&session))
+pub(crate) async fn ai_settings(request: Request) -> Result<View> {
+    Ok(view("notebook.ai-settings", view_context(&request)?))
 }
 
 #[derive(Clone, Copy)]
