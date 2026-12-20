@@ -76,7 +76,7 @@ async fn cards(owner: &str) -> Result<Vec<NotebookReviewCard>> {
         .await
 }
 
-async fn counts(owner: &str, now: Timestamp) -> Result<ReviewCounts> {
+pub(super) async fn counts(owner: &str, now: Timestamp) -> Result<ReviewCounts> {
     let cards = cards(owner).await?.iter().map(card).collect::<Vec<_>>();
     Ok(deck().queue(&cards, 0, review_time(now)).counts)
 }

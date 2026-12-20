@@ -1,5 +1,6 @@
 pub(crate) mod auth;
 pub(crate) mod consent;
+pub(crate) mod courses;
 mod ingestion;
 mod library;
 pub(crate) mod messages;
@@ -7,6 +8,17 @@ pub(crate) mod notebooks;
 pub(crate) mod review;
 pub(crate) mod settings;
 pub(crate) mod sources;
+
+const STUDIO_KINDS: [&str; 8] = [
+    "summary",
+    "study_guide",
+    "assignment_plan",
+    "faq",
+    "glossary",
+    "quiz",
+    "flashcards",
+    "mind_map",
+];
 
 use laravel::http::{Json, Request, Response};
 use laravel::time::Timestamp;

@@ -117,6 +117,43 @@ async fn has_slot(notebook: &Notebook) -> Result<bool> {
     Ok(active < library::limits().limits.queued_readings.max(1) as usize)
 }
 
+pub(super) async fn read_waiting(notebook: &Notebook) -> Result<()> {
+    advance(notebook).await?;
+    for source in notebook
+        .sources()
+        .filter(waiting_files() & NotebookSource::requested_at.is_null())
+        .order_by(NotebookSource::id.asc())
+        .get()
+        .await?
+    {
+        let claimed = cache::lock(
+            &format!("notebook-reading-slots:{}", notebook.id),
+            10.seconds(),
+        )?
+        .block(5.seconds())
+        .get(|| async {
+            if !has_slot(notebook).await? {
+                return Ok(false);
+            }
+            let now = laravel::now().timestamp();
+            Ok(db::table(TABLE)
+                .filter(
+                    NotebookSource::id.eq(source.id)
+                        & waiting_files()
+                        & NotebookSource::requested_at.is_null(),
+                )
+                .update(values! {"queued_at":now,"error":Option::<String>::None,"updated_at":now})
+                .await?
+                > 0)
+        })
+        .await?;
+        if claimed {
+            dispatch(source.id, true).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn mark_queued(id: i64) -> Result<()> {
     let now = laravel::now().timestamp();
     db::table(TABLE)

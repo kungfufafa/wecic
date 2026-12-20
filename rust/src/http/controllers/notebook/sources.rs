@@ -315,7 +315,7 @@ pub(crate) async fn note_to_source(request: Request) -> Response {
     finish(result, "Gagal menjadikan catatan sumber")
 }
 
-fn strings(value: Option<&Value>) -> Vec<&str> {
+pub(super) fn strings(value: Option<&Value>) -> Vec<&str> {
     value
         .and_then(Value::as_array)
         .into_iter()

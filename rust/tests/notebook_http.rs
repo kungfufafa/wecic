@@ -20,6 +20,77 @@ fn app() -> Application {
         .create()
 }
 
+#[laravel::test(app = app)]
+async fn notebook_crud_and_course_payloads_share_both_prefixes(app: Application) {
+    use laravel::db::{self, values};
+
+    seed_campus("notebook-crud").await;
+    let key = format!("portal_owner_{}", hash_sanctum_token("notebook-crud"));
+    laravel::cache::put(&key, "student_crud", 1.hours())
+        .await
+        .unwrap();
+    let session = json!({"campus_session_token":"notebook-crud","_token":"csrf"});
+    let write = |path| {
+        app.post(path)
+            .header("x-csrf-token", "csrf")
+            .with_session(session.clone())
+    };
+    write("/api/notebooks")
+        .json(json!({"title":""}))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.title.0", "Beri judul notebook.");
+    write("/api/v1/notebooks")
+        .json(json!({"title":" Study " }))
+        .await
+        .assert_status(201)
+        .assert_json_path("data.notebook.title", "Study")
+        .assert_json_path("data.notebook.sources_count", 0);
+    app.get("/api/notebooks/1")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.notebook.title", "Study")
+        .assert_json_path("data.source_limit", 30)
+        .assert_json_path("data.studio_kinds.7", "mind_map")
+        .assert_json_path("data.ai_budget.remaining", 60);
+    app.get("/api/v1/notebooks/1/meetings")
+        .with_session(session.clone())
+        .await
+        .assert_status(422);
+    app.get("/api/v1/notebooks")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.notebooks.0.title", "Study")
+        .assert_json_path("data.review_due", 0);
+    write("/api/notebooks/course")
+        .json(json!({"course_key":"77"}))
+        .await
+        .assert_status(404);
+    db::table("portal_archived_files").insert(values! {
+        "owner_hash":"student_crud","kind":"modul","source_url":"https://portal.invalid/77",
+        "course_key":"77","course_name":"Database Systems","filename":"lecture.txt","mime":"text/plain",
+        "size":14_i64,"sha256":"abcdef","archived_at":laravel::now().timestamp(),
+    }).await.unwrap();
+    write("/api/notebooks/course")
+        .json(json!({"course_key":"77"}))
+        .await
+        .assert_status(201)
+        .assert_json_path("data.created", true)
+        .assert_json_path("data.notebook.title", "Database Systems");
+    write("/api/v1/notebooks/course")
+        .json(json!({"course_key":"77"}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.created", false);
+    app.get("/api/v1/notebooks/2/meetings")
+        .with_session(session)
+        .await
+        .assert_ok()
+        .assert_json_path("data.available", false);
+}
+
 async fn seed_campus(token: &str) {
     let now = Timestamp::now();
     let expires = now.checked_add(1.hours()).unwrap();

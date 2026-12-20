@@ -7,9 +7,14 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::{Value, json};
 
 use crate::config::notebook::NotebookConfig;
-use crate::models::{Notebook, NotebookSource};
+use crate::models::{Notebook, NotebookMessage, NotebookSource, PortalArchivedFile};
+use crate::notebook::ai::ConfigurationProblem;
 
-use super::{finish, input, integer, invalid, iso, owned_notebook, route_id, status};
+use super::{
+    STUDIO_KINDS, auth::owner, consent::Processors, courses, finish, ingestion, input, integer,
+    invalid, iso, library, messages, owned_notebook, review, route_id, settings::OwnerSettings,
+    sources, status,
+};
 
 const TABLE: &str = "notebooks";
 const PATH_ENCODE: &AsciiSet = &CONTROLS
@@ -75,7 +80,7 @@ fn class_url(notebook: &Notebook) -> Option<String> {
     Some(path)
 }
 
-async fn payload(notebook: &Notebook) -> Result<Value> {
+pub(super) async fn payload(notebook: &Notebook) -> Result<Value> {
     Ok(json!({
         "id": notebook.id, "title": notebook.title, "kind": notebook.kind,
         "course_key": notebook.course_key, "course_name": notebook.course_name,
@@ -86,6 +91,196 @@ async fn payload(notebook: &Notebook) -> Result<Value> {
         "messages_count": notebook.messages().count().await?,
         "created_at": notebook.created_at.map(iso), "updated_at": notebook.updated_at.map(iso),
     }))
+}
+
+pub(super) fn budget_key(owner: &str) -> String {
+    format!("notebook-ai:{owner}:{}", library::today())
+}
+
+pub(super) async fn budget(owner: &str) -> Result<Value> {
+    let limit = library::limits().limits.daily_requests.max(1);
+    let used = laravel::cache::get::<u32>(&budget_key(owner))
+        .await?
+        .unwrap_or(0)
+        .min(limit);
+    Ok(json!({"limit":limit,"used":used,"remaining":limit - used}))
+}
+
+pub(super) async fn ai_metadata(owner: &str) -> Result<Value> {
+    let settings = OwnerSettings::load(owner).await?;
+    let providers = settings.providers().ok();
+    let processors = providers
+        .as_ref()
+        .map(Processors::from_providers)
+        .unwrap_or_else(Processors::unknown);
+    let driver = providers.as_ref().map(|providers| providers.chat());
+    let ai_status = match driver {
+        _ if !library::limits().enabled => "disabled",
+        Some(driver) if driver.is_configured() => match driver.misconfiguration() {
+            Some(ConfigurationProblem::Key) => "invalid_key",
+            Some(ConfigurationProblem::Model) => "model_misconfigured",
+            None => "ok",
+        },
+        _ => "missing_key",
+    };
+    Ok(json!({
+        "ai_available":ai_status == "ok","ai_status":ai_status,
+        "ai_provider":{"driver":driver.map(|driver| driver.provider().name()),"label":processors.label,
+            "free_tier":processors.free_tier,"consent_key":processors.key,"processors":processors.processors},
+        "ai_consent":processors.state(owner).await?,
+        "studio_kinds":STUDIO_KINDS,
+    }))
+}
+
+pub(crate) async fn index(request: Request) -> Response {
+    let result = async {
+        let owner = owner(&request).await?;
+        if let Err(error) = courses::provision(&owner).await {
+            laravel::report(error);
+        }
+        let notebooks = Notebook::query()
+            .filter(Notebook::for_owner(&owner))
+            .order_by(Notebook::updated_at.desc())
+            .get()
+            .await?;
+        let mut rows = Vec::with_capacity(notebooks.len());
+        for notebook in &notebooks {
+            rows.push(payload(notebook).await?);
+        }
+        let mut data = ai_metadata(&owner).await?;
+        data["notebooks"] = json!(rows);
+        data["course_notebooks"] = json!(courses::enabled());
+        data["review_due"] = json!(
+            review::counts(&owner, laravel::now().timestamp())
+                .await?
+                .due
+        );
+        Ok(status(200, "Notebooks retrieved", Some(data)))
+    }
+    .await;
+    finish(result, "Gagal memuat notebook")
+}
+
+pub(crate) async fn store(mut request: Request) -> Response {
+    let result = async {
+        let body = input(&mut request).await?;
+        let mut errors = Vec::new();
+        let title = title(&body,true,&mut errors);
+        let course = match body.get("course_key") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(key)) if key.trim().chars().count() <= 64 => Some(key.trim()).filter(|key| !key.is_empty()),
+            _ => { errors.push(("course_key".into(),"Mata kuliah tidak valid.")); None }
+        };
+        if !errors.is_empty() { return Ok(invalid(&errors)); }
+        let owner = owner(&request).await?;
+        if Notebook::query().filter(Notebook::for_owner(&owner)).count().await? >= library::limits().limits.max_notebooks as u64 {
+            return Ok(status(422,"Jumlah notebook sudah mencapai batas. Hapus notebook lama dulu.",None));
+        }
+        let files = if let Some(key) = course {
+            PortalArchivedFile::query().filter(PortalArchivedFile::for_owner(&owner) & PortalArchivedFile::course_key.eq(key))
+                .order_by(PortalArchivedFile::meeting_number.asc()).get().await?
+        } else { Vec::new() };
+        let now = laravel::now().timestamp();
+        let id = db::table(TABLE).insert_get_id(values! {
+            "owner_hash":owner,"kind":Notebook::KIND_CUSTOM,"title":title.unwrap_or_default(),
+            "course_key":course.filter(|_| !files.is_empty()),
+            "course_name":files.iter().filter_map(|file| file.course_name.as_deref()).find(|name| !name.is_empty()),
+            "created_at":now,"updated_at":now,
+        },"id").await?;
+        let notebook = Notebook::find(id).await?.ok_or_else(|| laravel::abort(404))?;
+        let limit = library::source_limit(&notebook);
+        for file in files.iter().take(limit) { ingestion::add_archive(&notebook,file,true).await?; }
+        if !files.is_empty() { ingestion::advance(&notebook).await?; }
+        let message = if files.len() > limit {
+            format!("Notebook dibuat dengan {limit} dari {} berkas materi (batas {limit} sumber per notebook).",files.len())
+        } else { "Notebook dibuat.".into() };
+        Ok(status(201,message,Some(json!({"notebook":payload(&notebook).await?}))))
+    }.await;
+    finish(result, "Gagal membuat notebook")
+}
+
+pub(crate) async fn show(request: Request) -> Response {
+    let result = async {
+        let Some(id) = route_id(&request, "notebook") else {
+            return Ok(status(404, "Endpoint tidak ditemukan.", None));
+        };
+        let Some(notebook) = owned_notebook(&request, id).await? else {
+            return Ok(status(404, "Notebook tidak ditemukan.", None));
+        };
+        ingestion::read_waiting(&notebook).await?;
+        let mut source_rows = notebook.sources().get().await?;
+        source_rows.sort_by_key(|source| {
+            (
+                source.meeting_number.is_none(),
+                source.meeting_number,
+                source.id,
+            )
+        });
+        let latest = notebook
+            .messages()
+            .order_by(NotebookMessage::id.desc())
+            .limit(200)
+            .get()
+            .await?;
+        let from = latest.last().map(|message| message.id);
+        let mut kept = notebook.messages().filter(
+            NotebookMessage::pinned.eq(true) | NotebookMessage::kind.ne(NotebookMessage::KIND_CHAT),
+        );
+        if let Some(from) = from {
+            kept = kept.filter(NotebookMessage::id.lt(from));
+        }
+        let mut messages = kept.get().await?;
+        messages.extend(latest);
+        messages.sort_by_key(|message| message.id);
+        let mut data = ai_metadata(&notebook.owner_hash).await?;
+        data["notebook"] = payload(&notebook).await?;
+        data["sources"] = json!(source_rows.iter().map(sources::payload).collect::<Vec<_>>());
+        data["suggestions"] = json!(suggestions(&source_rows));
+        data["messages"] = json!(messages.iter().map(messages::payload).collect::<Vec<_>>());
+        data["chat_from_id"] = json!(from);
+        data["meetings"] = if notebook.kind == Notebook::KIND_COURSE {
+            courses::meeting_payload(&notebook).await?
+        } else {
+            Value::Null
+        };
+        data["archived_courses"] = json!(courses::archived_courses(&notebook.owner_hash).await?);
+        data["source_limit"] = json!(library::source_limit(&notebook));
+        data["ai_budget"] = budget(&notebook.owner_hash).await?;
+        data["context_source_ids"] = json!(context_ids(&notebook).await?);
+        Ok(status(200, "Notebook retrieved", Some(data)))
+    }
+    .await;
+    finish(result, "Gagal memuat notebook")
+}
+
+fn suggestions(sources: &[NotebookSource]) -> Vec<&str> {
+    let questions = sources
+        .iter()
+        .filter(|source| source.status == NotebookSource::STATUS_READY)
+        .map(|source| sources::strings(source.suggested_questions.as_ref()))
+        .collect::<Vec<_>>();
+    let mut selected = Vec::new();
+    for round in 0..questions.iter().map(Vec::len).max().unwrap_or_default() {
+        for list in &questions {
+            if let Some(&value) = list.get(round)
+                && !selected.contains(&value)
+            {
+                selected.push(value);
+                if selected.len() == 4 {
+                    return selected;
+                }
+            }
+        }
+    }
+    if selected.is_empty() {
+        return vec![
+            "Ringkas inti materi ini dalam 5 poin.",
+            "Konsep apa yang paling penting untuk ujian?",
+            "Jelaskan bagian tersulit dengan contoh sederhana.",
+            "Tugas apa saja yang ada di pertemuan-pertemuan ini dan kapan tenggatnya?",
+        ];
+    }
+    selected
 }
 
 async fn context_ids(notebook: &Notebook) -> Result<Option<Vec<i64>>> {
