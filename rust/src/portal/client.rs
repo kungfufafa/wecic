@@ -1,6 +1,7 @@
 use super::cookies::PortalCookies;
+use super::doh::DohResolver;
 use super::login_html::LoginHtml;
-use super::{PortalError, PortalUrlGuard};
+use super::{PortalError, PortalUrlGuard, reviewer};
 use crate::config::portal::PortalConfig;
 use crate::demo::Mode;
 use regex::Regex;
@@ -34,8 +35,9 @@ pub struct PortalConnection {
     http: Client,
     guard: PortalUrlGuard,
     pub(super) cookies: Arc<PortalCookies>,
-    config: Arc<PortalConfig>,
+    pub(super) config: Arc<PortalConfig>,
     sandbox: Option<Mode>,
+    pub(super) reviewer: bool,
 }
 
 pub struct LoginResult {
@@ -119,6 +121,7 @@ impl PortalClient {
     }
 
     pub(super) fn connect(&self, cookies: PortalCookies) -> Result<PortalConnection, PortalError> {
+        let reviewer = cookies.is_reviewer();
         let cookies = Arc::new(cookies);
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -132,11 +135,16 @@ impl PortalClient {
             HeaderValue::from_static("en-US,en;q=0.9,id;q=0.8"),
         );
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=0"));
-        let builder = Client::builder()
+        let mut builder = Client::builder()
             .default_headers(headers)
             .user_agent(&self.config.scraping.user_agent)
             .timeout(Duration::from_secs(self.config.request_timeout))
             .connect_timeout(PING_TIMEOUT);
+        if let Some(resolver) =
+            DohResolver::new(&self.config.scraping.secure_dns_url, PING_TIMEOUT)?
+        {
+            builder = builder.dns_resolver(Arc::new(resolver));
+        }
         let http = (self.configure_transport)(builder)
             .redirect(redirect::Policy::none())
             .cookie_provider(cookies.clone())
@@ -148,6 +156,7 @@ impl PortalClient {
             cookies,
             config: self.config.clone(),
             sandbox: Mode::current().or(self.sandbox),
+            reviewer,
         })
     }
 
@@ -199,10 +208,14 @@ impl PortalClient {
     }
 
     pub async fn login(&self, username: &str, password: &str) -> Result<LoginResult, PortalError> {
-        if !self.config.reviewer.username.trim().is_empty()
-            && username.trim() == self.config.reviewer.username.trim()
-        {
-            return Err(PortalError::LoginUnconfirmed);
+        if reviewer::matches_username(&self.config.reviewer, username) {
+            if !reviewer::matches_password(&self.config.reviewer, password) {
+                return Err(PortalError::CredentialsRefused);
+            }
+            return Ok(LoginResult {
+                user_info: Mode::Demo.identity().1,
+                connection: self.connect(PortalCookies::reviewer())?,
+            });
         }
         let connection = self.connect(PortalCookies::default())?;
         let (method, login_url) = self.endpoint("login_page")?;
@@ -271,12 +284,18 @@ impl PortalClient {
         &self,
         connection: &PortalConnection,
     ) -> Result<bool, PortalError> {
+        if connection.reviewer {
+            return Ok(true);
+        }
         Ok(authenticated(
             &self.dashboard(connection, Some(PING_TIMEOUT)).await?,
         ))
     }
 
     pub async fn logout(&self, connection: &PortalConnection) {
+        if connection.reviewer {
+            return;
+        }
         for name in ["student_logout", "sipandai_logout"] {
             if let Ok((method, url)) = self.endpoint(name) {
                 let _ = connection.request(method, url, Some(PING_TIMEOUT)).await;
@@ -295,6 +314,14 @@ impl PortalClient {
 }
 
 impl PortalConnection {
+    fn fixture_mode(&self) -> Option<Mode> {
+        if self.reviewer {
+            Some(Mode::Demo)
+        } else {
+            Mode::current().or(self.sandbox)
+        }
+    }
+
     pub async fn post_form(
         &self,
         url: Url,
@@ -328,7 +355,7 @@ impl PortalConnection {
             .build()
             .map_err(|_| PortalError::InvalidConfiguration)?;
         self.guard.assert_allowed(request.url())?;
-        if let Some(mode) = Mode::current().or(self.sandbox) {
+        if let Some(mode) = self.fixture_mode() {
             return mode.respond(&self.config, &self.guard, &request).await;
         }
         let timeout = request.timeout().copied();
@@ -405,7 +432,7 @@ impl PortalConnection {
             {
                 return Err(PortalError::InvalidUrl);
             }
-            if let Some(mode) = Mode::current().or(self.sandbox) {
+            if let Some(mode) = self.fixture_mode() {
                 return mode.respond(&self.config, &self.guard, &request).await;
             }
             let previous = request

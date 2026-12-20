@@ -1,9 +1,12 @@
 mod client;
 mod cookies;
 mod credentials;
+mod doh;
 mod fetch_policy;
 mod login_html;
+mod php_cache;
 mod recorder;
+mod reviewer;
 mod session;
 mod url_guard;
 
