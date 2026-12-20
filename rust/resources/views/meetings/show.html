@@ -1,0 +1,105 @@
+{% extends "layouts/app.html" %}
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/card/header.html" import header as card_header %}
+{% from "components/page-hero.html" import page_hero %}
+{% from "components/skeleton.html" import skeleton %}
+{% from "components/split.html" import split %}
+{% set route_name = "meeting.show" %}
+
+{% block title %}Detail Pertemuan{% endblock %}
+{% block page_id %}meeting-show{% endblock %}
+
+{# Detail Pertemuan: a loading header (replaced by the script's plain
+    page header), then the material beside the action column (presensi,
+    tugas, notebook), which comes first on a phone; skeletons until the
+    script fills them. The script is split into
+    parts in resources/views/meetings/show/scripts, and render() into parts
+    in scripts/render. #}
+{% block content %}
+    <div id="meeting-hero">
+        {% call page_hero(title="Detail pertemuan", attrs={"aria-busy": "true"}) %}
+            <span class="sr-only">Memuat detail pertemuan…</span>
+            <div class="mt-2 flex flex-wrap items-center gap-2" aria-hidden="true">
+                {{ skeleton(attrs={"class": "h-5 w-32"}) }}
+                {{ skeleton(attrs={"class": "h-5 w-12"}) }}
+                {{ skeleton(attrs={"class": "h-5 w-20"}) }}
+            </div>
+        {% endcall %}
+    </div>
+
+    {# Attendance or upload queued for this meeting while offline: not at the portal yet. #}
+    <div class="mb-6 hidden" data-outbox-list data-outbox-match="meeting:{{ meetingId }}" data-outbox-heading="Antrean offline pertemuan ini"></div>
+
+    {# On a phone the action column (presensi first) comes before the material. #}
+    {% set split_aside %}
+            {% call card() %}
+                {% call card_header() %}
+                    {{ skeleton(attrs={"class": "h-5 w-28"}) }}
+                {% endcall %}
+                {% call card_body(attrs={"class": "flex flex-col gap-3"}) %}
+                    <div class="grid grid-cols-2 gap-2">
+                        {{ skeleton(attrs={"class": "h-9"}) }}
+                        {{ skeleton(attrs={"class": "h-9"}) }}
+                    </div>
+                    {{ skeleton(attrs={"class": "h-9 w-full"}) }}
+                    {{ skeleton(attrs={"class": "h-10 w-full"}) }}
+                {% endcall %}
+            {% endcall %}
+
+            {% call card() %}
+                {% call card_header() %}
+                    {{ skeleton(attrs={"class": "h-5 w-24"}) }}
+                {% endcall %}
+                {% call card_body(attrs={"class": "flex flex-col gap-3"}) %}
+                    {{ skeleton(attrs={"class": "h-24 w-full"}) }}
+                    {{ skeleton(attrs={"class": "h-10 w-full"}) }}
+                {% endcall %}
+            {% endcall %}
+        {% endset %}
+    {% call split(sticky=false, aside=split_aside, asideAttrs={"id": "meeting-actions", "class": "order-first lg:order-none", "aria-label": "Presensi dan tugas"}) %}
+        <div class="flex flex-col gap-6" id="meeting-content">
+            {% call card() %}
+                {% call card_header() %}
+                    {{ skeleton(attrs={"class": "h-5 w-24"}) }}
+                {% endcall %}
+                {% call card_body(attrs={"class": "flex flex-col gap-4"}) %}
+                    {{ skeleton(attrs={"class": "h-5 w-2/3"}) }}
+                    <div class="flex flex-col gap-2">
+                        {{ skeleton(attrs={"class": "h-4 w-full"}) }}
+                        {{ skeleton(attrs={"class": "h-4 w-5/6"}) }}
+                        {{ skeleton(attrs={"class": "h-4 w-4/6"}) }}
+                    </div>
+                    {{ skeleton(attrs={"class": "h-20 w-full"}) }}
+                {% endcall %}
+            {% endcall %}
+
+            {% call card() %}
+                {% call card_header() %}
+                    {{ skeleton(attrs={"class": "h-5 w-20"}) }}
+                {% endcall %}
+                {% call card_body(attrs={"class": "flex flex-col gap-4"}) %}
+                    {{ skeleton(attrs={"class": "h-5 w-1/2"}) }}
+                    {{ skeleton(attrs={"class": "h-16 w-full"}) }}
+                {% endcall %}
+            {% endcall %}
+        </div>
+
+
+    {% endcall %}
+{% endblock %}
+
+{# One DOMContentLoaded handler for the whole page: its parts share one
+    scope, so they are included in this order (setup first, load last). #}
+{% block scripts %}
+    <script>
+        document.addEventListener('DOMContentLoaded', async () => {
+            {% include "meetings/show/scripts/setup.html" %}
+            {% include "meetings/show/scripts/parse.html" %}
+            {% include "meetings/show/scripts/attendance-code.html" %}
+            {% include "meetings/show/scripts/slots.html" %}
+            {% include "meetings/show/scripts/render.html" %}
+            {% include "meetings/show/scripts/load.html" %}
+        });
+    </script>
+{% endblock %}

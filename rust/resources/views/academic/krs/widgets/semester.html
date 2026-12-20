@@ -1,0 +1,69 @@
+{% from "components/card/index.html" import card %}
+{% from "components/card/body.html" import body as card_body %}
+{% from "components/card/header.html" import header as card_header %}
+{% from "components/list.html" import list %}
+{% from "components/list-row.html" import list_row %}
+{% from "components/skeleton.html" import skeleton %}
+{% from "components/split.html" import split %}
+{# The "Semester ini" tab: the status card (the page's focal point) and the
+    courses, beside a sticky aside with the period schedule and the notes.
+    Loading skeletons stand in until the script fills them. #}
+    <section
+        id="krs-panel-semester"
+        role="tabpanel"
+        aria-labelledby="krs-tab-semester"
+        {% if activeTab|default("semester") != 'semester' %} hidden {% endif %}
+    >
+        {% set split_aside %}
+                <div id="krs-schedule">
+                    {% call card(attrs={"aria-busy": "true"}) %}
+                        {% call card_body(attrs={"class": "flex flex-col gap-3"}) %}
+                            {{ skeleton(attrs={"class": "h-4 w-1/2"}) }}
+                            {{ skeleton(attrs={"class": "h-3.5 w-3/4"}) }}
+                        {% endcall %}
+                    {% endcall %}
+                </div>
+                <div id="krs-notes" class="empty:hidden"></div>
+            {% endset %}
+        {% call split(aside=split_aside, asideAttrs={"class": "print:hidden", "aria-label": "Jadwal dan catatan KRS"}) %}
+            <div id="krs-status" class="print:hidden">
+                {% call card(attrs={"aria-busy": "true"}) %}
+                    {% call card_body(attrs={"class": "flex flex-col gap-4"}) %}
+                        <span class="sr-only">Memuat status KRS…</span>
+                        <div class="flex items-center gap-3">
+                            {{ skeleton(attrs={"class": "size-11 shrink-0 rounded-xl!"}) }}
+                            <div class="flex flex-1 flex-col gap-1.5">
+                                {{ skeleton(attrs={"class": "h-3.5 w-1/3"}) }}
+                                {{ skeleton(attrs={"class": "h-6 w-2/3"}) }}
+                            </div>
+                        </div>
+                        {{ skeleton(attrs={"class": "h-14 w-full"}) }}
+                        {{ skeleton(attrs={"class": "h-3.5 w-1/2"}) }}
+                    {% endcall %}
+                {% endcall %}
+            </div>
+
+            <div id="krs-courses">
+                {% call card(attrs={"aria-busy": "true"}) %}
+                    {% call card_header() %}
+                        {{ skeleton(attrs={"class": "h-5 w-48"}) }}
+                        {{ skeleton(attrs={"class": "h-5 w-24"}) }}
+                    {% endcall %}
+                    {% call list() %}
+                        {% for i in range(4) %}
+                            {% set list_row_leading %}{{ skeleton(attrs={"class": "size-11 rounded-lg!"}) }}{% endset %}
+                            {% call list_row(flush=true, leading=list_row_leading) %}
+
+                                <div class="flex flex-col gap-1.5">
+                                    {{ skeleton(attrs={"class": "h-3 w-16"}) }}
+                                    {{ skeleton(attrs={"class": "h-4 w-40 sm:w-56"}) }}
+                                </div>
+                            {% endcall %}
+                        {% endfor %}
+                    {% endcall %}
+                {% endcall %}
+            </div>
+
+
+        {% endcall %}
+    </section>

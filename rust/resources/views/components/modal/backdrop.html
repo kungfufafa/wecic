@@ -1,0 +1,5 @@
+{# The dimmed layer behind a dialog (app.ui.modalBackdrop). #}
+{% macro backdrop(attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<div {{ attrs.merge({"class": 'absolute inset-0 bg-black/50 backdrop-blur-[2px]'}) }}></div>
+{% endmacro %}

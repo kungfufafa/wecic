@@ -1,0 +1,28 @@
+{# The card shell (app.ui.card): a border, no shadow. A <div>, or
+    `as="section"`, `as="a"`… Inside a card, divide rows (<x-list>) or use a
+    `bg-surface` well; never nest another bordered card.
+    `interactive` gives it the hover and focus of a clickable card
+    (app.ui.cardInteractive, display block). `title` adds the usual header
+    with an h2 (`titleId` labels it), `subtitle` a line under it and the
+    `actions` slot whatever sits on the right of that header. A header with
+    more in it is a <x-card.header>. The content goes in <x-card.body>, or
+    straight into the slot for a card without padding (a table, a list). #}
+{% macro card(as='div', title=none, titleId=none, subtitle=none, interactive=false, actions=none, slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<{{ as }} {{ attrs.merge({"class": ('block cursor-pointer rounded-xl border border-border bg-panel transition-colors hover:bg-surface/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 dark:bg-surface/40 dark:hover:bg-surface/70' if interactive else 'rounded-xl border border-border bg-panel dark:bg-surface/40')}) }} data-slot="card">
+    {% if (title is not none and (title|string|trim) != "") %}
+        <div class="flex items-center justify-between gap-3 border-b border-border-light px-4 py-3.5 sm:px-5 sm:py-4" data-slot="card-header">
+            {% if (subtitle is not none and (subtitle|string|trim) != "") %}
+                <div class="min-w-0">
+                    <h2 class="text-sm font-semibold tracking-tight text-ink" {% if titleId %} id="{{ titleId }}" {% endif %}>{{ title }}</h2>
+                    <p class="mt-0.5 text-[13px] text-ink-muted">{{ subtitle }}</p>
+                </div>
+            {% else %}
+                <h2 class="text-sm font-semibold tracking-tight text-ink" {% if titleId %} id="{{ titleId }}" {% endif %}>{{ title }}</h2>
+            {% endif %}
+            {{ (actions if actions is defined and actions is not none else '') }}
+        </div>
+    {% endif %}
+    {{ caller() if caller is defined else slot|default("", true) }}
+</{{ as }}>
+{% endmacro %}

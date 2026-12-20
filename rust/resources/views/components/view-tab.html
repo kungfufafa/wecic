@@ -1,0 +1,27 @@
+{# One tab of a <x-view-tabs> bar. With `href` it is a link to another page
+    (an <li>, `aria-current` on the active one); without, a role="tab"
+    button (data-view-tab) whose panel the page's script shows. The look
+    follows aria-selected / aria-current (app.ui.tab), so a script switching
+    tabs only sets aria-selected. An underlined tab (app.ui.underlineTab)
+    marks the active one with an ink-coloured 2px underline. #}
+{% macro view_tab(underline=false, href=none, active=false, slot=none, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+{% set tabClass = ('inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-1 text-sm font-medium text-ink-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 focus-visible:ring-inset aria-selected:border-ink aria-selected:text-ink aria-pressed:border-ink aria-pressed:text-ink aria-[current=page]:border-ink aria-[current=page]:text-ink' if underline else 'inline-flex h-11 shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium text-ink-muted transition-colors hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 aria-selected:bg-black/[0.06] aria-selected:text-ink aria-pressed:bg-black/[0.06] aria-pressed:text-ink aria-[current=page]:bg-black/[0.06] aria-[current=page]:text-ink sm:h-8 dark:hover:bg-white/[0.05] dark:aria-selected:bg-white/[0.08] dark:aria-pressed:bg-white/[0.08] dark:aria-[current=page]:bg-white/[0.08]') %}
+{% if href != none %}
+    <li class="shrink-0">
+        <a
+            href="{{ href }}"
+            {{ attrs.merge({"class": tabClass}) }}
+            {% if active %} aria-current="page" {% endif %}
+        >{{ caller() if caller is defined else slot|default("", true) }}</a>
+    </li>
+{% else %}
+    <button
+        type="button"
+        {{ attrs.merge({"class": tabClass}) }}
+        role="tab"
+        aria-selected="{{ ('true' if active else 'false') }}"
+        data-view-tab
+    >{{ caller() if caller is defined else slot|default("", true) }}</button>
+{% endif %}
+{% endmacro %}

@@ -1,0 +1,10 @@
+{% macro brand_logo(onDark=false, attrs=none) %}
+{% set attrs = attributes(attrs) %}
+<img
+    src="{{ url('icons/wecic-logo.svg') }}"
+    alt="WeCIC"
+    width="880"
+    height="256"
+    {{ attrs.merge({"class": ['block w-auto shrink-0', {'brightness-0 invert': onDark}, {'dark:brightness-0 dark:invert': not onDark}]}) }}
+>
+{% endmacro %}
