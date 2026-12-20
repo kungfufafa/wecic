@@ -198,10 +198,10 @@ impl PortalSessionManager {
         if !is_php_token(token) {
             return Ok(None);
         }
-        let key = format!(
-            "{}{token}",
-            php.session_prefix.as_deref().unwrap_or("cic_session_")
-        );
+        let key = php
+            .session_prefix
+            .as_ref()
+            .map_or_else(|| self.key(token), |prefix| format!("{prefix}{token}"));
         let stored = php_cache::read(&self.client.config, &key).await?;
         Ok(stored
             .and_then(|value| serde_json::from_value::<PhpSession>(value).ok())
