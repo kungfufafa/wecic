@@ -288,7 +288,7 @@ impl ArchivedFileStore {
     }
 }
 
-fn blob_path(hash: &str) -> Result<String> {
+pub(crate) fn blob_path(hash: &str) -> Result<String> {
     if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(SnapshotError::InvalidFile);
     }

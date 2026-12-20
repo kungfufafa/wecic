@@ -24,11 +24,10 @@ pub(crate) fn routes(route: &mut Router, config: &Config) {
     for prefix in ["", "/v1"] {
         route
             .prefix(prefix)
-            .middleware(StartPortalSession::new(
-                guard.clone(),
-                MobileSessionCache,
-                lifetime,
-            ))
+            .middleware(
+                StartPortalSession::new(guard.clone(), MobileSessionCache, lifetime)
+                    .with_php_database(),
+            )
             .middleware(VerifyCsrfTokenMiddleware)
             .middleware(PortalSessionMiddleware::new(portal.clone()))
             .group(|route| {

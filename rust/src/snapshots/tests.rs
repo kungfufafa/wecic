@@ -17,6 +17,30 @@ use crate::{
 
 use super::*;
 
+#[laravel::test(app = app)]
+async fn shared_archive_disk_writes_the_php_blob_layout(_app: Application) -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let shared = crate::testing::configure()
+        .with_envs([("PORTAL_SHARED_ARCHIVE_ROOT", root.path().to_str().unwrap())])
+        .create();
+    shared
+        .scope(async || {
+            let portal = laravel::config();
+            let name = &portal.section::<PortalConfig>().archive.files.disk;
+            let digest = "a7".repeat(32);
+            let path = blob_path(&digest).unwrap();
+            laravel::storage::disk(name)?
+                .put(&path, b"%PDF-shared".as_slice())
+                .await?;
+            assert_eq!(
+                std::fs::read(root.path().join("portal-archive").join("a7").join(digest))?,
+                b"%PDF-shared"
+            );
+            Ok(())
+        })
+        .await
+}
+
 fn app() -> Application {
     crate::testing::configure()
         .with_envs([

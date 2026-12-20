@@ -5,10 +5,12 @@ x-rust-service: &rust-service
       required: false
   environment:
     REDIS_QUEUE: ${RUST_QUEUE_NAME:-rust-default}
+    PORTAL_SHARED_ARCHIVE_ROOT: /app/storage/php-private
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:
     - rust-storage:/app/storage/app
+    - ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/portal-archive:/app/storage/php-private/portal-archive
   restart: unless-stopped
   stop_grace_period: 35s
 

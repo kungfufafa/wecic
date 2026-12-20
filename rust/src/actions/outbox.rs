@@ -18,6 +18,12 @@ const UNCERTAIN: &str = "Portal tidak memberi jawaban yang pasti.";
 const EXPIRED: &str = "Tenggat sudah lewat sebelum portal kampus bisa diakses.";
 const REFUSED: &str = "Tidak dikirim: antrean ini dibuat dengan password yang berbeda dari password portal yang berlaku sekarang.";
 const FLUSH_ADMISSION_WINDOW: Duration = Duration::from_secs(360);
+const UNRESOLVED_UPLOAD_ATTEMPTS: i64 = 5;
+
+pub(crate) fn unresolved_upload_exhausted(deadline: Option<Timestamp>, attempts: i64) -> bool {
+    deadline.is_none() && attempts.saturating_add(1) >= UNRESOLVED_UPLOAD_ATTEMPTS
+}
+
 type RealtimeKeys = (Vec<String>, Vec<String>);
 
 #[derive(Clone, Serialize, Deserialize)]

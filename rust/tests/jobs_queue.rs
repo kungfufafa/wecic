@@ -150,7 +150,7 @@ async fn unique_job_ids_and_options_match_contracts(_app: Application) -> larave
         Some(QUEUE_SESSIONS)
     );
     assert_eq!(RefreshPortalSessionJob::options().tries, Some(3));
-    assert!(RefreshPortalSessionJob::options().unique_for.is_some());
+    assert!(RefreshPortalSessionJob::options().debounce_for.is_some());
 
     assert_eq!(
         ResumeOfflineSessionJob::options().queue,

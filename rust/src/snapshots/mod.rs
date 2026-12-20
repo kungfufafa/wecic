@@ -17,6 +17,7 @@ pub use background::{BackgroundSync, BackgroundSyncOutcome};
 pub(crate) use builder::AssignmentTargetLookup;
 pub use builder::{DatasetBuilder, PortalDatasetBuilder, is_crawl};
 pub use diff::{ArchiveChange, ArchiveDiff, compare};
+pub(crate) use files::blob_path;
 pub use files::{ArchivedFileCandidate, ArchivedFileStore};
 pub use offline::{DatasetAccess, OfflineAccess, OfflineLogin};
 pub use repository::{DatasetRead, DatasetRepository, RefreshRequest, SyncOutcome};

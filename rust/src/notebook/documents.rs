@@ -115,8 +115,8 @@ impl SourceReader {
         }
     }
 
-    pub fn model_is_usable(&self) -> bool {
-        self.ai.is_usable()
+    pub async fn model_is_usable(&self) -> bool {
+        self.ai.is_usable().await
     }
 
     pub fn model_label(&self) -> &str {

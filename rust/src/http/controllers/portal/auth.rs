@@ -14,6 +14,7 @@ use crate::http::middleware::{
     PortalSession, PortalSessionStatus, StartPortalSession, error_envelope,
 };
 use crate::http::rate_limit::mark_failed_login;
+use crate::jobs::{FlushPortalOutboxJob, RefreshPortalSessionJob};
 use crate::portal::{PortalError, PortalSession as CampusSession, PortalSessionManager};
 use crate::snapshots::OfflineAccess;
 
@@ -214,23 +215,33 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
         }
         Err(error) => return Err(error.into()),
     };
-    if opted_out {
-        let config = laravel::config();
-        let offline = OfflineAccess::new(
-            config.section::<PortalConfig>().clone(),
-            auth.sessions.clone(),
-            config.app.key.as_deref(),
-        );
-        if let Err(error) = offline.disable_background_sync(username).await {
-            let _ = auth.sessions.destroy_session(&campus_token).await;
-            return Err(error);
-        }
+    let config = laravel::config();
+    let portal = config.section::<PortalConfig>();
+    let offline = OfflineAccess::new(
+        portal.clone(),
+        auth.sessions.clone(),
+        config.app.key.as_deref(),
+    );
+    if opted_out && let Err(error) = offline.disable_background_sync(username).await {
+        let _ = auth.sessions.destroy_session(&campus_token).await;
+        return Err(error);
     }
     session.regenerate()?;
     session.put("campus_session_token", &campus_token)?;
     session.put("campus_user_info", &campus.user_info)?;
     session.put("campus_offline", false)?;
     session.put("campus_offline_reconnect", Value::Null)?;
+    let owner = offline.owner_for_username(&campus.username);
+    if let Err(error) = super::account::track(
+        &owner,
+        &campus_token,
+        &session.id(),
+        portal.session_idle_timeout,
+    )
+    .await
+    {
+        laravel::report(error);
+    }
     let mut data = json!({
         "user_info": campus.user_info,
         "expires_at": date(campus.expires_at),
@@ -249,6 +260,14 @@ pub(crate) async fn login(mut request: Request) -> Result<Response> {
         data["token"] = json!(bearer);
         data["token_type"] = json!("Bearer");
         mobile_data(&mut data, &session);
+    }
+    if let Err(error) = RefreshPortalSessionJob::schedule(&campus_token, &auth.sessions).await {
+        laravel::report(error);
+    }
+    if let Err(error) =
+        FlushPortalOutboxJob::dispatch_after_login(&campus_token, &owner, password).await
+    {
+        laravel::report(error);
     }
     Ok(success("Login berhasil", Some(data), true))
 }
@@ -308,7 +327,7 @@ async fn issue(
     ))
 }
 
-async fn revoke(id: i64) -> Result<()> {
+pub(super) async fn revoke(id: i64) -> Result<()> {
     db::table("personal_access_tokens")
         .filter(col("tokenable_type").eq(TOKENABLE))
         .filter(col("tokenable_id").eq(id))

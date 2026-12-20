@@ -1,79 +1,65 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
 use laravel::console::{Console, clap, command};
-use laravel::db;
 
-use crate::jobs::{QUEUE_BACKGROUND, QUEUE_DEFAULT, QUEUE_SESSIONS};
-
-/// Maps legacy PHP database queue names to the three current queue names.
-#[must_use]
-pub fn map_legacy_queue_name(queue: &str) -> &'static str {
-    match queue {
-        "campus-sessions" => QUEUE_SESSIONS,
-        "campus-background" => QUEUE_BACKGROUND,
-        "campus-uploads" | "campus-refresh" | "campus-notifications" => QUEUE_DEFAULT,
-        _ => QUEUE_DEFAULT,
-    }
-}
-
-/// Migrates leftover jobs and failed jobs from legacy database queue names to
-/// the current `sessions`, `default`, and `background` queues (`portal:move-old-queue-jobs`).
-///
-/// Mirrors `App\Console\Commands\MoveOldQueueJobsCommand`.
 #[derive(Debug, clap::Parser)]
 #[command(
     name = "portal:move-old-queue-jobs",
-    about = "Move waiting/orphaned jobs from legacy database queues to current queues"
+    about = "Move the PHP database queue to PHP Horizon's Redis queues"
 )]
-pub struct MoveOldQueueJobsCommand;
+pub struct MoveOldQueueJobsCommand {
+    /// Directory of the installed PHP application, including its Artisan entry point and .env.
+    #[arg(long)]
+    php_root: Option<PathBuf>,
+    /// PHP CLI binary.
+    #[arg(long, default_value = "php")]
+    php_bin: PathBuf,
+}
 
 #[command]
 impl MoveOldQueueJobsCommand {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        let now_secs = laravel::now().timestamp().as_second();
-        let orphaned_before = now_secs - 1800;
-
-        let waiting = db::query!(
-            "SELECT id, queue FROM jobs WHERE reserved_at IS NULL OR reserved_at <= {orphaned_before}"
-        )
-        .select()
-        .await
-        .unwrap_or_default();
-
-        let mut moved = 0usize;
-        for row in waiting {
-            let Ok(row_id) = row.try_get::<i64>("id") else {
-                continue;
+        let output = tokio::task::spawn_blocking(move || {
+            let root = match self.php_root {
+                Some(root) => root,
+                None => {
+                    let cwd = std::env::current_dir()?;
+                    cwd.ancestors()
+                        .find(|directory| directory.join("artisan").is_file())
+                        .map(Path::to_path_buf)
+                        .unwrap_or(cwd)
+                }
             };
-            let Ok(queue) = row.try_get::<String>("queue") else {
-                continue;
-            };
-            let target_queue = map_legacy_queue_name(&queue);
-            if target_queue != queue {
-                db::query!(
-                    "UPDATE jobs SET queue = {target_queue}, reserved_at = NULL WHERE id = {row_id}"
-                )
-                .update()
-                .await?;
-                moved += 1;
+            if !root.join("artisan").is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "PHP Artisan not found; pass --php-root with the installed PHP application directory",
+                ));
             }
+            let mut php = Command::new(self.php_bin);
+            php.current_dir(root)
+                .env_clear()
+                .args(["artisan", "portal:move-old-queue-jobs", "--no-interaction", "--no-ansi"]);
+            for name in ["PATH", "SystemRoot"] {
+                if let Some(value) = std::env::var_os(name) {
+                    php.env(name, value);
+                }
+            }
+            php.output()
+        })
+        .await?
+        .map_err(|error| laravel::abort_with(500, format!("Could not run PHP queue migration: {error}")))?;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            console.line(line);
         }
-
-        let updated_failed = db::query!(
-            "UPDATE failed_jobs SET connection = 'redis', queue = CASE queue \
-             WHEN 'campus-sessions' THEN 'sessions' \
-             WHEN 'campus-background' THEN 'background' \
-             WHEN 'campus-uploads' THEN 'default' \
-             WHEN 'campus-refresh' THEN 'default' \
-             WHEN 'campus-notifications' THEN 'default' \
-             ELSE queue END \
-             WHERE connection = 'database'"
-        )
-        .update()
-        .await
-        .unwrap_or(0);
-
-        console.info(format!(
-            "Moved {moved} queued job(s) and updated {updated_failed} failed job record(s)."
-        ));
-        Ok(0)
+        for line in String::from_utf8_lossy(&output.stderr).lines() {
+            console.error(line);
+        }
+        Ok(output
+            .status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(1))
     }
 }

@@ -1,11 +1,13 @@
+mod php_campus;
 mod portal;
 mod session;
 
+pub(crate) use php_campus::PhpCampusCache;
 pub(crate) use portal::error_envelope;
 pub use portal::{
     EnsurePortalOnline, EnsurePortalWebSession, PortalSessionMiddleware, PortalSessionStatus,
 };
-pub(crate) use session::MobileSessionCache;
+pub(crate) use session::{MobileSessionCache, php_session};
 pub use session::{PortalSession, StartPortalSession};
 
 use laravel::Result;

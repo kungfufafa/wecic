@@ -1,4 +1,5 @@
 use laravel::Application;
+use laravel::config::filesystems::{Filesystems, LocalDisk};
 use laravel::config::queue::{FailedJobs, Queue};
 use laravel::foundation::ApplicationBuilder;
 
@@ -21,8 +22,19 @@ pub fn configure() -> ApplicationBuilder {
             }
             config.set(queue);
             let mut portal = PortalConfig::from_env(env);
+            if portal.archive.files.disk == "local"
+                && let Some(root) = env
+                    .get::<String>("PORTAL_SHARED_ARCHIVE_ROOT")
+                    .filter(|root| !root.trim().is_empty())
+            {
+                let mut filesystems = Filesystems::from_env(env);
+                filesystems.add_disk("portal-archive-shared", LocalDisk::new(root));
+                config.set(filesystems);
+                portal.archive.files.disk = "portal-archive-shared".into();
+            }
             demo::configure_portal(config.app.env.as_str(), &mut portal);
             config.set(portal);
+            config.set(crate::http::middleware::PhpCampusCache::from_env(env));
             config.set(NotebookConfig::from_env(env));
             config.set(ServicesConfig::from_env(env));
             config.set(SanctumConfig::from_env(env));

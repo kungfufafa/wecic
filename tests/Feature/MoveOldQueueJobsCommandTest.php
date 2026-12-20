@@ -12,6 +12,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -63,6 +64,45 @@ class MoveOldQueueJobsCommandTest extends TestCase
 
         Bus::assertNothingDispatched();
         $this->assertSame(1, DB::table('jobs')->count());
+    }
+
+    public function test_redis_worker_can_read_the_migrated_serialized_job(): void
+    {
+        $port = getenv('WECIC_TEST_REDIS_PORT');
+
+        if ($port === false || ! ctype_digit($port)) {
+            $this->markTestSkipped('Set WECIC_TEST_REDIS_PORT to a local test Redis port.');
+        }
+
+        $redis = ['host' => '127.0.0.1', 'port' => (int) $port, 'database' => 0];
+        config([
+            'database.redis.options.prefix' => 'wecic-queue-migration-'.Str::uuid().':',
+            'database.redis.horizon' => $redis,
+            'database.redis.wecic_queue_migration_test' => $redis,
+            'queue.connections.redis.connection' => 'wecic_queue_migration_test',
+        ]);
+        $connection = Redis::connection('wecic_queue_migration_test');
+        $due = now()->addMinutes(19);
+
+        try {
+            Queue::connection('database')->later($due, new RefreshPortalSessionJob('migrated-token'), '', 'campus-sessions');
+
+            $this->artisan('portal:move-old-queue-jobs')
+                ->expectsOutput('Moved 1 waiting job(s) and 0 failed job(s) to redis.')
+                ->assertSuccessful();
+
+            $this->assertSame(0, DB::table('jobs')->count());
+            $entries = $connection->zrange('queues:sessions:delayed', 0, -1);
+            $this->assertCount(1, $entries);
+            $payload = json_decode($entries[0], true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame($due->getTimestamp(), (int) $connection->zscore('queues:sessions:delayed', $entries[0]));
+
+            $job = unserialize($payload['data']['command'], ['allowed_classes' => [RefreshPortalSessionJob::class, \Illuminate\Support\Carbon::class]]);
+            $this->assertInstanceOf(RefreshPortalSessionJob::class, $job);
+            $this->assertSame('migrated-token', $job->uniqueId());
+        } finally {
+            $connection->del('queues:sessions:delayed');
+        }
     }
 
     public function test_a_job_left_reserved_by_a_worker_that_died_moves_too(): void

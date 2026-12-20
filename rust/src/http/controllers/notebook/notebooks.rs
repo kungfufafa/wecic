@@ -116,7 +116,7 @@ pub(super) async fn ai_metadata(owner: &str) -> Result<Value> {
     let driver = providers.as_ref().map(|providers| providers.chat());
     let ai_status = match driver {
         _ if !library::limits().enabled => "disabled",
-        Some(driver) if driver.is_configured() => match driver.misconfiguration() {
+        Some(driver) if driver.is_configured() => match driver.misconfiguration().await {
             Some(ConfigurationProblem::Key) => "invalid_key",
             Some(ConfigurationProblem::Model) => "model_misconfigured",
             None => "ok",

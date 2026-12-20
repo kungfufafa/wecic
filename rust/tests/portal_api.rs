@@ -3,6 +3,7 @@ use std::time::Duration;
 use app::auth::sanctum::hash_sanctum_token;
 use app::config::portal::PortalConfig;
 use app::models::{PortalNotification, PortalPushToken};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use laravel::db::{self, values};
 use laravel::testing::prelude::*;
 use laravel::{Application, Result, cache};
@@ -18,6 +19,8 @@ fn app() -> Application {
             ("CAMPUS_ACTION_RATE_LIMIT_ATTEMPTS", "1"),
             ("PORTAL_OWNER_KEY", "fixture-owner-key"),
             ("PORTAL_PREVIOUS_OWNER_KEYS", "former-fixture-key"),
+            ("PORTAL_PHP_CACHE_PREFIX", "php-fixture-cache-"),
+            ("PORTAL_PHP_CAMPUS_SESSION_PREFIX", "php-campus-"),
         ])
         .refresh_database()
         .create()
@@ -82,6 +85,17 @@ async fn campus_session(app: &Application, token: &str, offline: bool) -> Result
 }
 
 async fn mobile_session(token: &str, user_info: Value) -> Result<String> {
+    let (id, bearer) = mobile_token().await?;
+    cache::put(
+        &format!("portal-mobile-session:{id}"),
+        json!({"campus_session_token": token, "campus_user_info": user_info}).to_string(),
+        Duration::from_secs(120),
+    )
+    .await?;
+    Ok(bearer)
+}
+
+async fn mobile_token() -> Result<(String, String)> {
     let session_id = laravel::str::random(40);
     let now = laravel::now().timestamp();
     let mobile_id = db::table("portal_mobile_sessions")
@@ -103,17 +117,89 @@ async fn mobile_session(token: &str, user_info: Value) -> Result<String> {
             "id",
         )
         .await?;
-    cache::put(
-        &format!("portal-mobile-session:{session_id}"),
-        json!({
-            "campus_session_token": token,
-            "campus_user_info": user_info,
+    Ok((session_id, format!("Bearer {token_id}|{plain}")))
+}
+
+#[laravel::test(app = app)]
+async fn php_expo_session_payload_is_accepted_on_both_api_versions(app: Application) -> Result<()> {
+    let (id, bearer) = mobile_token().await?;
+    let token = "P".repeat(64);
+    let payload = STANDARD.encode(format!(r#"a:2:{{s:20:"campus_session_token";s:64:"{token}";s:16:"campus_user_info";a:1:{{s:4:"name";s:15:"Example Student";}}}}"#));
+    db::table("sessions")
+        .insert(values! {
+            "id": &id, "payload": payload, "last_activity": laravel::now().timestamp().as_second(),
         })
-        .to_string(),
-        Duration::from_secs(120),
-    )
-    .await?;
-    Ok(format!("Bearer {token_id}|{plain}"))
+        .await?;
+    let now = laravel::now().timestamp();
+    let expiry = "2099-01-01T00:00:00Z";
+    let stale = format!("php-fixture-cache-php-campus-{token}");
+    let time = now.to_string();
+    let len = time.len();
+    let value = format!(
+        concat!(
+            r#"a:9:{{s:5:"token";s:64:"{token}";s:8:"username";s:9:"202301001";"#,
+            r#"s:9:"user_info";a:1:{{s:4:"name";s:15:"Example Student";}}s:7:"cookies";a:0:{{}}"#,
+            r#"s:10:"login_time";s:{len}:"{time}";s:13:"last_activity";s:{len}:"{time}";"#,
+            r#"s:10:"expires_at";s:20:"{expiry}";s:9:"is_active";b:1;s:7:"offline";b:1;}}"#,
+        ),
+        token = token,
+        len = len,
+        time = time,
+        expiry = expiry
+    );
+    db::table("cache")
+        .insert(values! {
+            "key": stale, "value": value, "expiration": now.as_second() + 3600,
+        })
+        .await?;
+    let rust_prefix = &app.config().section::<PortalConfig>().session_prefix;
+    for prefix in ["/api", "/api/v1"] {
+        cache::forget(&format!("{rust_prefix}{token}")).await?;
+        app.get(format!("{prefix}/auth/session"))
+            .header("authorization", &bearer)
+            .await
+            .assert_ok()
+            .assert_header_missing("set-cookie")
+            .assert_json_path("data.user_info.name", "Example Student")
+            .assert_json_path("data.offline", true);
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn account_deletion_revokes_the_mobile_token(app: Application) -> Result<()> {
+    let info = campus_session(&app, "delete-account", true).await?;
+    let bearer = mobile_session("delete-account", info).await?;
+    app.delete("/api/v1/account")
+        .header("authorization", &bearer)
+        .json(json!({"confirm": true}))
+        .await
+        .assert_ok()
+        .assert_json_path("data.mobile_sessions", 1)
+        .assert_json_path("meta.campus_session_valid", false);
+    app.get("/api/auth/session")
+        .header("authorization", &bearer)
+        .await
+        .assert_status(401);
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn password_routes_require_an_online_campus_session(app: Application) -> Result<()> {
+    let info = campus_session(&app, "offline-password", true).await?;
+    let bearer = mobile_session("offline-password", info).await?;
+    app.get("/api/auth/password/form")
+        .header("authorization", &bearer)
+        .await
+        .assert_status(503)
+        .assert_json_path("meta.offline", true);
+    app.post("/api/v1/auth/password")
+        .header("authorization", &bearer)
+        .json(json!({}))
+        .await
+        .assert_status(503)
+        .assert_json_path("meta.offline", true);
+    Ok(())
 }
 
 #[laravel::test(app = app)]

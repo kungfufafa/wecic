@@ -98,11 +98,9 @@ pub(super) async fn add_text(
 ) -> Result<NotebookSource> {
     let settings = OwnerSettings::load(&notebook.owner_hash).await?;
     let providers = settings.providers().ok();
-    let provider = providers
-        .as_ref()
-        .map(|providers| providers.chat())
-        .filter(|provider| provider.is_usable());
+    let provider = providers.as_ref().map(|providers| providers.chat());
     let summarize = if let Some(provider) = provider
+        && provider.is_usable().await
         && settings.processors()?.granted(&notebook.owner_hash).await?
         && spend_read(&notebook.owner_hash, false).await?.is_some()
     {
