@@ -161,37 +161,6 @@ fn login_page(html: &str) -> bool {
     html.contains("txt_username") && html.contains("txt_password")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[laravel::test]
-    async fn password_form_between_rows_keeps_hidden_and_password_inputs() {
-        let document = Html::parse_document(
-            r#"
-            <form action="?act=cari"><input name="q"></form>
-            <table>
-                <tr><td>Ganti Password</td></tr>
-                <form method="post" action="?act=passwordact">
-                <input type="hidden" name="data[nim]" value="20990000001">
-                <tr><td><input type="password" name="data[passwordold]" required></td></tr>
-                <tr><td><input type="password" name="data[password]"></td></tr>
-                <tr><td><input type="password" name="data[konfirm]"></td></tr>
-                <tr><td><input type="submit" name="cmd" value="Simpan"></td></tr>
-                </form>
-                <tr><td><form><input name="unrelated"></form></td></tr>
-            </table>
-        "#,
-        );
-        let fields = form_fields(password_form(&document).unwrap());
-        assert_eq!(fields.len(), 4);
-        assert_eq!(fields["data[nim]"].value, "20990000001");
-        assert!(fields[CURRENT[0]].required);
-        assert_eq!(fields[NEW[0]].kind, "password");
-        assert_eq!(fields[CONFIRM[0]].kind, "password");
-    }
-}
-
 fn field_name<'a>(fields: &'a BTreeMap<String, Field>, names: &'a [&str]) -> &'a str {
     names
         .iter()
@@ -474,4 +443,35 @@ fn classify(html: &str, action: &Url, sent_fields: Vec<&String>) -> (bool, Strin
         message,
         json!({"action_url":action.as_str(),"sent_fields":sent_fields,"alerts":alerts}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[laravel::test]
+    async fn password_form_between_rows_keeps_hidden_and_password_inputs() {
+        let document = Html::parse_document(
+            r#"
+            <form action="?act=cari"><input name="q"></form>
+            <table>
+                <tr><td>Ganti Password</td></tr>
+                <form method="post" action="?act=passwordact">
+                <input type="hidden" name="data[nim]" value="20990000001">
+                <tr><td><input type="password" name="data[passwordold]" required></td></tr>
+                <tr><td><input type="password" name="data[password]"></td></tr>
+                <tr><td><input type="password" name="data[konfirm]"></td></tr>
+                <tr><td><input type="submit" name="cmd" value="Simpan"></td></tr>
+                </form>
+                <tr><td><form><input name="unrelated"></form></td></tr>
+            </table>
+        "#,
+        );
+        let fields = form_fields(password_form(&document).unwrap());
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields["data[nim]"].value, "20990000001");
+        assert!(fields[CURRENT[0]].required);
+        assert_eq!(fields[NEW[0]].kind, "password");
+        assert_eq!(fields[CONFIRM[0]].kind, "password");
+    }
 }
