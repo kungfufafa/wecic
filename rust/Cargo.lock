@@ -4945,6 +4945,7 @@ dependencies = [
  "html5ever",
  "jiff",
  "laravel-rust",
+ "md-5 0.10.6",
  "pdf-extract",
  "percent-encoding",
  "quick-xml",

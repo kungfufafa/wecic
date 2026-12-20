@@ -221,9 +221,9 @@ async fn meetings_add_from_snapshot_and_sync_requires_class_parameters(app: Appl
         .await
         .unwrap();
     laravel::cache::put(
-        r#"notebook:portal-snapshot:student_meeting:meeting_detail:{"courses_id":"77","meeting_id":"80"}"#,
-        json!({"found":true,"meeting_info":{"breadcrumb":"Kelas Databases > Pertemuan 4"},
-            "materials":{"main_topic":"Pokok Bahasan: Indexes","main_description":"A B-tree supports range scans."}}),
+        "portal_snapshot_fbe6c32ae20eaaee69b93ffe562be3b2",
+        json!({"data":{"found":true,"meeting_info":{"breadcrumb":"Kelas Databases > Pertemuan 4"},
+            "materials":{"main_topic":"Pokok Bahasan: Indexes","main_description":"A B-tree supports range scans."}}}),
         1.hours(),
     ).await.unwrap();
     let session = json!({"campus_session_token":"course-meeting","_token":"csrf"});

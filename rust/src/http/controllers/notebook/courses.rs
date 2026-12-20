@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use jiff::ToSpan;
@@ -6,6 +7,7 @@ use laravel::db::{self, values};
 use laravel::http::{Request, Response};
 use laravel::queue::{Queueable, job};
 use laravel::{Result, cache, crypt, report};
+use md5::Md5;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,14 +75,48 @@ fn params(params: &Value) -> Value {
 }
 
 fn snapshot_key(owner: &str, dataset: &str, parameters: &Value) -> String {
+    let normalized = parameters
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let value = match value {
+                Value::Null => return None,
+                Value::String(text) if text.is_empty() => return None,
+                Value::Bool(flag) => json!(if *flag { "1" } else { "" }),
+                Value::Number(number) => json!(number.to_string()),
+                _ => value.clone(),
+            };
+            Some((key, value))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let json = if normalized.is_empty() {
+        "[]".into()
+    } else {
+        serde_json::to_string(&normalized).expect("snapshot parameters are JSON values")
+    };
+    let mut escaped = String::new();
+    for unit in json.encode_utf16() {
+        match unit {
+            0x2f => escaped.push_str(r"\/"),
+            0..=0x7f => escaped.push(unit as u8 as char),
+            _ => write!(escaped, "\\u{unit:04x}").expect("writing to a String cannot fail"),
+        }
+    }
+    let hash = Md5::digest(escaped);
     format!(
-        "notebook:portal-snapshot:{owner}:{dataset}:{}",
-        params(parameters)
+        "portal_snapshot_{:x}",
+        Md5::digest(format!("{owner}|{dataset}|{hash:x}"))
     )
 }
 
 async fn snapshot(owner: &str, dataset: &str, parameters: &Value) -> Result<Option<Value>> {
-    cache::get(&snapshot_key(owner, dataset, parameters)).await
+    Ok(
+        cache::get::<Value>(&snapshot_key(owner, dataset, parameters))
+            .await?
+            .and_then(|mut snapshot| snapshot.get_mut("data").map(Value::take))
+            .filter(|data| !data.is_null()),
+    )
 }
 
 async fn archive(owner: &str, dataset: &str, parameters: &Value) -> Result<Option<Value>> {
@@ -513,9 +549,13 @@ async fn fetch(
     } else {
         extract_meeting_detail(&html, &url)
     };
+    let now = iso(laravel::now().timestamp());
     cache::put(
         &snapshot_key(owner, dataset, parameters),
-        &detail,
+        json!({
+            "data":detail,"synced_at":now,"status":"synced",
+            "source":"campus_portal","updated_at":now,"error":null,
+        }),
         std::time::Duration::from_secs(config.sync.snapshot_retention),
     )
     .await?;
@@ -1058,4 +1098,33 @@ pub(crate) async fn sync_meetings(request: Request) -> Response {
             Some(json!({"status":"queued","notebook_id":id}))))
     }.await;
     finish(result, "Gagal menyinkronkan pertemuan")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_keys_match_php() {
+        assert_eq!(
+            snapshot_key(
+                "student_meeting",
+                "meeting_detail",
+                &json!({"meeting_id":80,"courses_id":"77"}),
+            ),
+            "portal_snapshot_fbe6c32ae20eaaee69b93ffe562be3b2"
+        );
+        assert_eq!(
+            snapshot_key("student_meeting", "classes", &Value::Null),
+            "portal_snapshot_eb8a5a66a3bd2f2855b7ad91e607a41f"
+        );
+        assert_eq!(
+            snapshot_key(
+                "student_meeting",
+                "class_detail",
+                &json!({"zero":0,"enabled":true,"ignored":null,"empty":"","label":"A/é","disabled":false}),
+            ),
+            "portal_snapshot_2891c39f219650adc087e1a914685cb1"
+        );
+    }
 }

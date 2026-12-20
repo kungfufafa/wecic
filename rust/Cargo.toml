@@ -28,6 +28,7 @@ html5ever = "0.36"
 html-escape = "0.2"
 jiff = { version = "1", features = ["serde"] }
 laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["minijinja", "redis"] }
+md-5 = "0.10"
 pdf-extract = "0.12.1"
 percent-encoding = "2"
 quick-xml = "0.39.4"
