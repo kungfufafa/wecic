@@ -21,9 +21,11 @@ postgres = ["laravel/database-postgres"]
 [dependencies]
 hex = "0.4"
 laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["minijinja", "redis"] }
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+subtle = "2"
 
 [dev-dependencies]
 base64 = "0.22"
