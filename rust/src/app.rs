@@ -10,7 +10,7 @@ use crate::routes;
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
-    Application::configure()
+    crate::http::configure(Application::configure())
         .with_migrations(migrations())
         .with_config(|config, env| {
             let mut queue = Queue::from_env(env);
@@ -25,10 +25,14 @@ pub fn configure() -> ApplicationBuilder {
             config.set(ServicesConfig::from_env(env));
             config.set(SanctumConfig::from_env(env));
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
+            let config = config.clone();
             routing
                 .web(routes::web::routes)
-                .api(routes::api::routes)
+                .api(move |route| {
+                    routes::api::routes(route);
+                    routes::api_notebook::routes(route, &config);
+                })
                 .health("/up");
         })
 }

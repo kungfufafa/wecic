@@ -1,0 +1,59 @@
+use std::sync::Arc;
+
+use laravel::config::Config;
+use laravel::prelude::Router;
+
+use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
+use crate::config::{portal::PortalConfig, services::SanctumConfig};
+use crate::http::controllers::notebook::{
+    auth::{CampusStatus, MobileSessions},
+    consent, review, settings,
+};
+use crate::http::middleware::{
+    PortalSessionMiddleware, StartPortalSession, VerifyCsrfTokenMiddleware,
+};
+use crate::http::rate_limit::PortalRateLimiter;
+
+pub(crate) fn routes(route: &mut Router, config: &Config) {
+    let portal = Arc::new(
+        CampusStatus::new(config.section::<PortalConfig>())
+            .expect("the campus portal client configuration must be valid"),
+    );
+    let guard = SanctumGuard::new(DatabaseMobileTokens, config.section::<SanctumConfig>());
+    let lifetime = *config.session.lifetime;
+    for prefix in ["", "/v1"] {
+        route
+            .prefix(prefix)
+            .middleware(StartPortalSession::new(
+                guard.clone(),
+                MobileSessions,
+                lifetime,
+            ))
+            .middleware(VerifyCsrfTokenMiddleware)
+            .middleware(PortalSessionMiddleware::new(portal.clone()))
+            .group(|route| {
+                route.get("/ai-consent", consent::show);
+                route.get("/ai-settings", settings::show);
+                route
+                    .put("/ai-settings", settings::update)
+                    .middleware(PortalRateLimiter::Action);
+                route
+                    .delete("/ai-settings", settings::destroy)
+                    .middleware(PortalRateLimiter::Action);
+                route
+                    .post("/ai-consent", consent::store)
+                    .middleware(PortalRateLimiter::Action);
+                route
+                    .delete("/ai-consent", consent::destroy)
+                    .middleware(PortalRateLimiter::Action);
+                route.get("/notebooks/review", review::index);
+                route.post("/notebooks/review/resume", review::resume);
+                route.post("/notebooks/review/{card}", review::grade);
+                route.patch("/notebooks/review/{card}", review::update);
+                route.post(
+                    "/notebooks/{notebook}/messages/{message}/review-cards",
+                    review::import,
+                );
+            });
+    }
+}

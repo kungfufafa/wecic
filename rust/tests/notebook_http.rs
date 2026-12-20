@@ -1,0 +1,286 @@
+#![cfg(feature = "sqlite")]
+
+use app::auth::sanctum::hash_sanctum_token;
+use jiff::{Timestamp, ToSpan};
+use laravel::Application;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+fn app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+            (
+                "APP_KEY",
+                "base64:AQIDBAUGBwgJCgsMDQ4FBgcICQoLDA0ODxAREhMUFRY=",
+            ),
+        ])
+        .refresh_database()
+        .create()
+}
+
+async fn seed_campus(token: &str) {
+    let now = Timestamp::now();
+    let expires = now.checked_add(1.hours()).unwrap();
+    laravel::cache::put(
+        &format!("cic_session_{token}"),
+        json!({
+            "username": "test-student",
+            "user_info": {},
+            "login_time": now,
+            "last_activity": now,
+            "expires_at": expires,
+            "upstream_checked_at": now,
+            "is_active": true,
+            "is_offline": false,
+            "encrypted_cookies": null,
+            "encrypted_credentials": null,
+            "upstream_revision": 0,
+        }),
+        1.hours(),
+    )
+    .await
+    .unwrap();
+}
+
+#[laravel::test(app = app)]
+async fn review_import_grade_suspend_and_resume_across_prefixes(app: Application) {
+    use laravel::db::{self, values};
+
+    seed_campus("review-campus").await;
+    let owner = "student_review";
+    let owner_key = format!("portal_owner_{}", hash_sanctum_token("review-campus"));
+    laravel::cache::put(&owner_key, owner, 1.hours())
+        .await
+        .unwrap();
+    for (id, owner) in [(1_i64, owner), (2, "student_other")] {
+        db::table("notebooks")
+            .insert(values! {"id": id, "owner_hash": owner, "title": "Study notes"})
+            .await
+            .unwrap();
+        db::table("notebook_messages")
+            .insert(values! {
+                "id": id, "notebook_id": id, "role": "assistant", "kind": "flashcards",
+                "content": json!([{"front":"Term","back":"Definition"}]).to_string(),
+            })
+            .await
+            .unwrap();
+    }
+    let session = json!({"campus_session_token":"review-campus", "_token":"csrf"});
+    app.get("/api/notebooks/review?limit=0")
+        .with_session(session.clone())
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.limit.0", "Jumlah kartu paling sedikit 1.");
+    app.post("/api/notebooks/2/messages/2/review-cards")
+        .header("x-csrf-token", "csrf")
+        .json(json!({}))
+        .with_session(session.clone())
+        .await
+        .assert_status(404)
+        .assert_json_path("message", "Notebook tidak ditemukan.");
+    for (prefix, code, imported, skipped) in [("/api/v1", 201, 1, 0), ("/api", 200, 0, 1)] {
+        app.post(format!("{prefix}/notebooks/1/messages/1/review-cards"))
+            .header("x-csrf-token", "csrf")
+            .json(json!({}))
+            .with_session(session.clone())
+            .await
+            .assert_status(code)
+            .assert_json_path("data.imported", imported)
+            .assert_json_path("data.skipped", skipped);
+    }
+    app.get("/api/v1/notebooks/review")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.cards.0.notebook_title", "Study notes")
+        .assert_json_path("data.cards.0.front", "Term")
+        .assert_json_path("data.cards.0.is_new", true)
+        .assert_json_path("data.counts.due", 1);
+    app.patch("/api/notebooks/review/1")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"suspended":true}))
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.card.suspended", true)
+        .assert_json_path("data.counts.due", 0);
+    app.post("/api/v1/notebooks/review/1")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"grade":"bisa"}))
+        .with_session(session.clone())
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "message",
+            "Kartu ini sedang ditahan. Aktifkan lagi dulu untuk mengulasnya.",
+        );
+    app.post("/api/notebooks/review/resume")
+        .header("x-csrf-token", "csrf")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.resumed", 1)
+        .assert_json_path("data.counts.due", 1);
+    app.post("/api/v1/notebooks/review/1")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"grade":"bisa"}))
+        .with_session(session)
+        .await
+        .assert_ok()
+        .assert_json_path("data.card.is_new", false)
+        .assert_json_path("data.card.reps", 1)
+        .assert_json_path("data.counts.due", 0);
+}
+
+#[laravel::test(app = app)]
+async fn consent_requires_a_live_campus_session_on_both_prefixes(app: Application) {
+    for prefix in ["/api", "/api/v1"] {
+        app.get(format!("{prefix}/ai-consent"))
+            .await
+            .assert_status(401)
+            .assert_json_path("status", "error")
+            .assert_json_path(
+                "message",
+                "Sesi kampus tidak ditemukan. Silakan masuk lagi.",
+            )
+            .assert_json_path("meta.campus_session_valid", false);
+        app.get(format!("{prefix}/ai-settings"))
+            .with_session(json!({"campus_session_token": "ended"}))
+            .await
+            .assert_status(401)
+            .assert_json_path("message", "Sesi kampus sudah berakhir. Silakan masuk lagi.")
+            .assert_json_path("meta.campus_session_valid", false);
+    }
+}
+
+#[laravel::test(app = app)]
+async fn consent_validates_the_choice_and_supports_provider_conflict_and_withdrawal(
+    app: Application,
+) {
+    seed_campus("campus").await;
+    let session = json!({"campus_session_token": "campus", "_token": "csrf"});
+    app.get("/api/v1/ai-consent")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.consent.granted", false)
+        .assert_json_path("data.consent.consent_key", "gemini:free");
+    app.post("/api/v1/ai-consent")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"accept":false}))
+        .with_session(session.clone())
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors.accept.0",
+            "Centang persetujuan dulu sebelum mengaktifkan AI Notebook.",
+        );
+    app.post("/api/v1/ai-consent")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"accept":true,"consent_key":"anthropic"}))
+        .with_session(session.clone())
+        .await
+        .assert_status(409)
+        .assert_json_path("data.consent.granted", false);
+    app.post("/api/v1/ai-consent")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"accept":true,"consent_key":"gemini:free"}))
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.consent.granted", true);
+    app.get("/api/ai-consent")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.consent.granted", true);
+    app.delete("/api/v1/ai-consent")
+        .header("x-csrf-token", "csrf")
+        .with_session(session)
+        .await
+        .assert_ok()
+        .assert_json_path("data.consent.granted", false)
+        .assert_json_path_where("data.consent.withdrawn_at", |value: String| {
+            value.ends_with('Z')
+        });
+}
+
+#[laravel::test(app = app)]
+async fn settings_hide_keys_and_update_consent_when_the_provider_changes(app: Application) {
+    use laravel::{db, db::col};
+    seed_campus("campus").await;
+    let session = json!({"campus_session_token":"campus", "_token":"csrf"});
+    app.put("/api/v1/ai-settings").header("x-csrf-token", "csrf").json(json!({"openai_base_url":"https://127.0.0.1/v1"})).with_session(session.clone()).await
+        .assert_status(422).assert_json_path("errors.openai_base_url.0", "Alamat layanan harus HTTPS dan bisa dijangkau dari internet (bukan localhost atau jaringan lokal).");
+    app.put("/api/v1/ai-settings")
+        .header("x-csrf-token", "csrf")
+        .json(json!({"provider":"anthropic","anthropic_api_key":"test-secret-last"}))
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.settings.effective.provider", "anthropic")
+        .assert_json_path("data.settings.effective.key_source", "own")
+        .assert_json_path(
+            "data.settings.providers.anthropic.key_preview",
+            "••••••••last",
+        )
+        .assert_json_path("data.consent.consent_key", "anthropic");
+    let stored = db::table("notebook_ai_settings")
+        .pluck::<String>(col("anthropic_api_key"))
+        .await
+        .unwrap();
+    assert_eq!(
+        laravel::crypt::decrypt_string(&stored[0]).unwrap(),
+        "test-secret-last"
+    );
+    app.get("/api/ai-consent")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.consent.consent_key", "anthropic");
+    app.delete("/api/v1/ai-settings")
+        .header("x-csrf-token", "csrf")
+        .with_session(session)
+        .await
+        .assert_ok()
+        .assert_json_path("data.settings.providers.anthropic.has_key", false)
+        .assert_json_path("data.consent.consent_key", "gemini:free");
+}
+
+#[laravel::test(app = app)]
+async fn expo_bearer_session_can_read_consent(app: Application) {
+    use laravel::db::{self, values};
+    seed_campus("bearer-campus").await;
+    let id = "A".repeat(40);
+    laravel::cache::put(
+        &format!("portal-mobile-session:{id}"),
+        json!({
+            "campus_session_token": "bearer-campus",
+        })
+        .to_string(),
+        1.hours(),
+    )
+    .await
+    .unwrap();
+    db::table("portal_mobile_sessions")
+        .insert(values! {
+            "id": 1_i64, "session_id": id,
+        })
+        .await
+        .unwrap();
+    db::table("personal_access_tokens")
+        .insert(values! {
+            "id": 1_i64, "name": "expo-test", "tokenable_type": r"App\Models\PortalMobileSession",
+            "tokenable_id": 1_i64, "token": hash_sanctum_token("expo-test-token"),
+        })
+        .await
+        .unwrap();
+    app.get("/api/v1/ai-consent")
+        .header("Authorization", "Bearer 1|expo-test-token")
+        .await
+        .assert_ok()
+        .assert_header_missing("set-cookie")
+        .assert_json_path("data.consent.granted", false);
+}
