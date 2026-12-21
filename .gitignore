@@ -17,7 +17,5 @@
 /target
 /playwright-report
 /test-results
-/storage/app/*
-!/storage/app/.gitkeep
 /storage/*.key
 Thumbs.db
