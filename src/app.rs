@@ -16,6 +16,7 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
+        .with_schema(laravel::db::schema!("database/schema"))
         .with_config(|config, env| {
             let mut portal = PortalConfig::from_env(env);
             let mut notebook = NotebookConfig::from_env(env);
