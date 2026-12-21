@@ -4,18 +4,18 @@ use laravel::broadcast::Channels;
 use laravel::config::Config;
 use laravel::prelude::*;
 
-use crate::auth::broadcast::register_portal_channels;
 use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::portal::PortalConfig;
 use crate::config::services::SanctumConfig;
+use crate::http::handlers::portal::auth::{self, Auth};
+use crate::http::handlers::portal::{account, notifications, password};
 use crate::http::middleware::{
     EnsurePortalOnline, MobileSessionCache, PortalSessionMiddleware, ResolvePortalBroadcastUser,
     StartPortalSession, VerifyCsrfTokenMiddleware,
 };
-use crate::http::portal::auth::{self, Auth};
-use crate::http::portal::{account, notifications, password};
 use crate::http::rate_limit::PortalRateLimiter;
 use crate::portal::{PortalClient, PortalSessionManager};
+use crate::routes::channels;
 
 pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
     let campus = Arc::new(Auth::new(PortalSessionManager::new(
@@ -54,10 +54,10 @@ pub(crate) fn routes(config: &Config) -> impl FnOnce(&mut Router) + 'static {
                             .middleware(PortalRateLimiter::Action);
                         route.post("/auth/logout", auth::logout);
 
-                        let mut channels = Channels::default();
-                        register_portal_channels(&mut channels);
+                        let mut broadcast_channels = Channels::default();
+                        channels::routes(&mut broadcast_channels);
                         route
-                            .post("/broadcasting/auth", channels)
+                            .post("/broadcasting/auth", broadcast_channels)
                             .middleware(ResolvePortalBroadcastUser)
                             .middleware(PortalRateLimiter::ChannelAuth)
                             .middleware(auth::AuthorizeChannelSession);

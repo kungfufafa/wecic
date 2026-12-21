@@ -6,7 +6,6 @@ pub mod console;
 pub mod demo;
 pub mod events;
 pub mod extractors;
-pub mod factories;
 pub mod http;
 pub mod jobs;
 pub mod models;

@@ -4,7 +4,7 @@ use laravel::{Result, abort};
 use serde_json::json;
 
 use super::notebook_ai;
-use crate::http::web_portal::view_context;
+use crate::http::handlers::web_portal::view_context;
 
 pub(crate) async fn index(request: Request) -> Result<View> {
     let mut context = view_context(&request)?;

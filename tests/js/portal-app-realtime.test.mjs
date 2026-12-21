@@ -19,12 +19,12 @@ const serverEvents = [...read('src/events/mod.rs').matchAll(/portal_broadcast!\(
 /**
  * The private channel the server authorizes for a session.
  */
-const channelPattern = /channels\.private\(\s*"([^"]+)"/.exec(read('src/auth/broadcast.rs'))[1];
+const channelPattern = /channels\.private\(\s*"([^"]+)"/.exec(read('src/routes/channels.rs'))[1];
 const serverChannelFor = (sessionId) => channelPattern.replace('{session_id}', sessionId);
 
 it('authorizes browser Echo at the Rust API route', () => {
     assert.match(read('resources/js/echo.js'), /authEndpoint: '\/api\/broadcasting\/auth'/);
-    assert.match(read('src/routes/api_portal.rs'), /\.post\("\/broadcasting\/auth", channels\)/);
+    assert.match(read('src/routes/api/portal.rs'), /\.post\("\/broadcasting\/auth", broadcast_channels\)/);
 });
 
 const authSnapshotKey = 'mycic-cache-v3:auth';

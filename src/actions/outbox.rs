@@ -3,7 +3,7 @@ use super::{
     Attachment, AttendanceTarget, Fields, OperationStage, PortalOperationTracker,
     PortalUploadLocks, SipandaiSubmissionService, StorageError, UploadOutcome, UploadTarget,
 };
-use crate::app::SHARED_PRIVATE_DISK;
+use crate::config::filesystems::SHARED_PRIVATE_DISK;
 use crate::config::portal::PortalConfig;
 use crate::portal::PortalError;
 use jiff::{SignedDuration, Timestamp, ToSpan};
