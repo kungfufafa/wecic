@@ -1,6 +1,6 @@
 /**
  * Shapes of the MyCIC API (`/api/v1`) the app reads. The server's own
- * reference is the OpenAPI document at `/docs/api`; only the fields the app
+ * reference is `docs/api.md` in the repository; only the fields the app
  * uses are typed here, and portal data stays loosely typed because the
  * portal decides what it holds.
  */

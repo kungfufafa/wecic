@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { viewSource } from './support/views.mjs';
 
 /**
- * Ulasan harian (resources/views/notebook/review.blade.php), run as written:
+ * Ulasan harian (resources/views/notebook/review.html), run as written:
  * one card at a time, Spasi shows the answer, keys 1 to 4 grade it outside
  * text fields, each grade is one POST, and the queue is read again when it
  * runs out.

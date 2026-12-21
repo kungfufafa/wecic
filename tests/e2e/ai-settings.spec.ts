@@ -3,7 +3,7 @@ import { expect, test, type ApiMock } from './support/fixtures';
 import { answerSignedInPages } from './support/portal-data';
 
 /**
- * Pengaturan AI (resources/views/notebook/ai-settings.blade.php) with
+ * Pengaturan AI (resources/views/notebook/ai-settings.html) with
  * /api/ai-settings mocked: one decision (who answers the Notebook), only
  * that option's credentials, and a Save button that says what it does.
  */
@@ -108,7 +108,7 @@ test.describe('Pengaturan AI', () => {
         await expect(page.locator('#ai-other')).toBeHidden();
 
         await page.locator('#ai-provider-title').scrollIntoViewIfNeeded();
-        await page.screenshot({ path: 'storage/framework/testing/e2e/ai-settings.png' });
+        await page.screenshot({ path: test.info().outputPath('ai-settings.png') });
     });
 
     test('fits a phone screen without sideways scrolling', async ({ page, api, campusSession }) => {
@@ -131,7 +131,7 @@ test.describe('Pengaturan AI', () => {
         expect(overflow).toBeLessThanOrEqual(0);
 
         await page.locator('#ai-provider-title').scrollIntoViewIfNeeded();
-        await page.screenshot({ path: 'storage/framework/testing/e2e/ai-settings-phone.png' });
+        await page.screenshot({ path: test.info().outputPath('ai-settings-phone.png') });
     });
 
     test('saving a new provider sends only its key and leaves the button reflecting the saved state', async ({ page, api, campusSession }) => {

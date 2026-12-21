@@ -1,8 +1,9 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { parseEnv } from 'node:util';
 import {
     assertFreshBuild,
     assertPageLoadsTheBuild,
@@ -17,6 +18,11 @@ import {
 const builtAt = new Date('2026-10-22T18:44:00Z');
 const before = new Date('2026-10-22T18:00:00Z');
 const after = new Date('2026-10-23T09:00:00Z');
+
+it('discards E2E jobs instead of falling back to the database queue', () => {
+    const env = parseEnv(readFileSync(new URL('../../.env.e2e', import.meta.url), 'utf8'));
+    assert.equal(env.QUEUE_CONNECTION, 'discard');
+});
 
 let rootDir = null;
 
@@ -38,7 +44,7 @@ function checkout({ built = true } = {}) {
         'resources/js/app.js',
         'resources/js/lib/attendance.js',
         'resources/css/app.css',
-        'resources/views/layouts/app.blade.php',
+        'resources/views/layouts/app.html',
         'vite.config.js',
         'package-lock.json',
         'tests/e2e/login.spec.ts',
@@ -78,7 +84,7 @@ describe('assertFreshBuild', () => {
         'resources/js/app.js',
         'resources/js/lib/attendance.js',
         'resources/css/app.css',
-        'resources/views/layouts/app.blade.php',
+        'resources/views/layouts/app.html',
         'vite.config.js',
         'package-lock.json',
     ]) {
@@ -110,7 +116,7 @@ describe('assertFreshBuild', () => {
     it('ignores files the build does not read', () => {
         checkout();
         touch('tests/e2e/login.spec.ts', after);
-        touch('routes/e2e.php', after);
+        touch('src/demo/routes.rs', after);
         touch('public/offline.html', after);
 
         assert.doesNotThrow(() => assertFreshBuild(rootDir));

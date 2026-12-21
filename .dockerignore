@@ -1,0 +1,10 @@
+target/
+.env
+.env.*
+.git
+.gitignore
+storage/
+node_modules/
+public/build/
+public/hot
+mobile/

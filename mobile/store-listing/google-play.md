@@ -41,14 +41,14 @@ URL publik (sudah dibangun):
 | # | Blocker | Kenapa | Yang harus dilakukan |
 |---|---|---|---|
 | B1 / H1 | **Risiko merek dan Device and Network Abuse** | Tidak ada izin kampus. Nama "WeCIC" memuat "CIC", warna aksen aplikasi (`#0352A1`) masih biru kampus, dan aplikasi masuk ke serta mengambil data dari my.cic.ac.id. Kebijakan Impersonation, Intellectual Property, Misrepresentation, dan Device and Network Abuse tetap bisa dipakai untuk menghapus aplikasi jika ada keluhan | Penafian unofficial sudah ada di baris pertama deskripsi (§4.3), di aplikasi, dan di halaman web. Jangan pakai logo atau lambang kampus. **TODO (keputusan pemilik):** terima risikonya, atau ganti nama dan warna. Tidak bisa diselesaikan lewat kode |
-| B3 / H2 | **Kredensial reviewer di produksi** | Mode reviewer mati selama env kosong | Isi `PORTAL_REVIEWER_USERNAME` (bukan angka saja) dan `PORTAL_REVIEWER_PASSWORD` di `.env` produksi, `php artisan config:cache`, pastikan `tests/Fixtures/portal` ter-deploy, lalu salin ke App access (§2.2) |
+| B3 / H2 | **Kredensial reviewer di produksi** | Mode reviewer mati selama env kosong | Isi `PORTAL_REVIEWER_USERNAME` (bukan angka saja) dan `PORTAL_REVIEWER_PASSWORD` di `.env` produksi, pastikan `tests/fixtures/portal` ter-deploy, lalu salin ke App access (§2.2) |
 | B5 / H3 | **Push di build toko: FCM / Firebase** | `extra.eas.projectId` belum ada dan kredensial FCM belum diunggah | `eas init` di `mobile/`. Buat proyek Firebase untuk `com.rizqis.wecic`, lalu unggah **service account key FCM V1** ke EAS (`eas credentials`). Kirim notifikasi uji dari build internal |
 | H4 | **Screenshot asli** | Generator masih membuat placeholder | Ambil 6 tangkapan sesuai `raw/README.md` dengan akun reviewer (datanya sudah data contoh), lalu jalankan ulang `node mobile/store-listing/tools/generate-assets.mjs` |
 | B8 | **Uji tertutup 12 penguji selama 14 hari** | Akun pribadi yang dibuat setelah 13 Nov 2023 harus menjalankan uji tertutup dengan **minimal 12 penguji yang ikut terus-menerus selama 14 hari** sebelum bisa mengajukan produksi | Rekrut 12+ penguji (dan cadangan) sekarang (§6.3) |
 | H5 | **Service account untuk `eas submit`** | `eas submit -p android` butuh kunci service account Google Cloud dengan akses ke Play Console | Buat service account, beri izin rilis di Play Console (Users and permissions), lalu daftarkan kuncinya di EAS. Unggahan pertama tetap harus manual lewat Console |
 | B9 | **Verifikasi pengembang Android** berlaku di Indonesia sejak 30 Sep 2026 | Aplikasi dari pengembang yang belum terverifikasi tidak bisa dipasang di perangkat bersertifikat di Indonesia | Pastikan halaman "Android developer verification" di Play Console berstatus terdaftar. Play App Signing otomatis mengklaim paket (§6.1) |
 | B10 | **Target API 36 (Android 16)** wajib untuk aplikasi baru sejak 31 Agu 2026 | Unggahan dengan target lebih rendah ditolak | Expo SDK 58 seharusnya sudah menargetkan 36; cek di build EAS atau `npx expo config --type introspect` di salinan bersih |
-| H6 | **Prebuild ulang dan deploy server** | Folder `android/` lokal basi; fitur baru butuh migrasi | Pakai build EAS cloud atau `npx expo prebuild --clean`. Di server: `php artisan migrate`, `npm run build`, `config:cache` |
+| H6 | **Prebuild ulang dan deploy server** | Folder `android/` lokal basi; fitur baru butuh migrasi | Pakai build EAS cloud atau `npx expo prebuild --clean`. Di server: ikuti [panduan deployment Rust](../../DEPLOYMENT.md) untuk build dan migrasi |
 | H7 | **Konfirmasi klaim kebijakan privasi** | Beberapa angka belum punya sumber di repo | Retensi Sentry 90 hari, log 14 hari (produksi harus `LOG_STACK=daily`, `LOG_DAILY_DAYS=14`), nama dan negara hosting |
 
 Perbaikan lain yang disarankan (bukan blocker keras):
@@ -80,7 +80,7 @@ Dasbor menampilkan tugas "Beri tahu kami tentang konten aplikasi Anda" dalam uru
 |---|---|
 | Privacy policy URL | `https://wecic.rizqis.com/privasi` (32 karakter) |
 
-Halaman ini sudah dibangun (`resources/views/legal/privacy.blade.php`, teks sumber di `privacy-policy.md`) dan bisa dibuka dari aplikasi (layar masuk, Lainnya → Privasi → Kebijakan privasi, layar Izin Notebook AI). Isinya sesuai syarat kebijakan User Data:
+Halaman ini sudah dibangun (`resources/views/legal/privacy.html`, teks sumber di `privacy-policy.md`) dan bisa dibuka dari aplikasi (layar masuk, Lainnya → Privasi → Kebijakan privasi, layar Izin Notebook AI). Isinya sesuai syarat kebijakan User Data:
 - Pengendali: pengembang WeCIC (perorangan), kontak privasi `developer@rizqis.com`.
 - Semua jenis data (lihat §2.6), pengamanan, masa simpan, dan cara menghapusnya.
 - Sinkronisasi di background opt-in dan mati secara bawaan. Kata sandi terenkripsi hanya disimpan setelah mahasiswa menyalakannya, dihapus saat dimatikan atau saat keluar, dan paling lama 30 hari setelah login online terakhir.
@@ -126,8 +126,8 @@ Unofficial companion app for the campus portal my.cic.ac.id. This reviewer accou
 ```
 
 Tentang mode reviewer:
-- Login reviewer membuka sesi `store-reviewer` yang dijawab dari fixture di `tests/Fixtures/portal`. Password yang salah ditolak (401) tanpa menghubungi portal. Akun mahasiswa lain berjalan seperti biasa.
-- Aksi tulis yang bisa dicapai dari aplikasi disimulasikan oleh `PortalDemoFixtures` dengan halaman sukses portal dari `tests/Fixtures/portal/demo`, apa pun yang dikirim: absensi QR (kode apa saja), upload dan hapus tugas (tugas yang diunggah tampil dengan file dan tombol hapus sampai dihapus, disimpan di cache 1 hari dan dibagi semua sesi sandbox), upload jawaban ujian (ujian contoh 99001 yang masih terbuka), dan ganti sandi (pesan menyebut mode demo, sandi akun reviewer tidak berubah, tidak ada hash offline yang disimpan). Unduhan `/portal/files/...` dijawab dengan berkas buatan sesuai tipenya (PDF satu halaman, GIF 1x1, dst.). Tidak ada request yang keluar ke my.cic.ac.id.
+- Login reviewer membuka sesi `store-reviewer` yang dijawab dari fixture di `tests/fixtures/portal`. Password yang salah ditolak (401) tanpa menghubungi portal. Akun mahasiswa lain berjalan seperti biasa.
+- Aksi tulis yang bisa dicapai dari aplikasi disimulasikan oleh server Rust dengan halaman sukses portal dari `tests/fixtures/portal/demo`, apa pun yang dikirim: absensi QR (kode apa saja), upload dan hapus tugas (tugas yang diunggah tampil dengan file dan tombol hapus sampai dihapus, disimpan di cache 1 hari dan dibagi semua sesi sandbox), upload jawaban ujian (ujian contoh 99001 yang masih terbuka), dan ganti sandi (pesan menyebut mode demo, sandi akun reviewer tidak berubah, tidak ada hash offline yang disimpan). Unduhan `/portal/files/...` dijawab dengan berkas buatan sesuai tipenya (PDF satu halaman, GIF 1x1, dst.). Tidak ada request yang keluar ke my.cic.ac.id.
 - Tautan keluar ke portal asli disembunyikan untuk sesi reviewer dan demo: tombol "Tambah SKKM di portal" (web dan aplikasi) dan tugas "Isi Kuesioner VMTS" di pusat tindakan.
 - Sinkronisasi di background tidak tersedia untuk akun ini (409, `available: false`), dan tidak ada password atau hash yang disimpan.
 - Semua reviewer berbagi satu pemilik data, jadi persetujuan AI, notebook, dan hapus akun dari satu reviewer terlihat oleh reviewer berikutnya.
@@ -139,7 +139,7 @@ Opsional: isi kredensial yang sama di **Test and release > Pre-launch report > S
 
 | Pertanyaan | Jawaban | Alasan |
 |---|---|---|
-| Does your app contain ads? | **No, my app does not contain ads** | Tidak ada SDK iklan di `mobile/package.json` atau `composer.json`. |
+| Does your app contain ads? | **No, my app does not contain ads** | Tidak ada SDK iklan di `mobile/package.json` atau `Cargo.toml`. |
 
 ### 2.4 Content rating (kuesioner IARC)
 
@@ -185,7 +185,7 @@ Wajib untuk trek tertutup, terbuka, dan produksi. Draf bisa disimpan; ekspor ata
 | Pertanyaan | Jawaban | Alasan / syarat |
 |---|---|---|
 | Does your app collect or share any of the required user data types? | **Yes** | Data dikirim dari perangkat ke server WeCIC dan SDK, dan isi Notebook AI dibagikan ke Google setelah persetujuan. |
-| Is all of the user data collected by your app encrypted in transit? | **Yes** | B6 selesai: build produksi memakai `https://wecic.rizqis.com`. Server ke portal, Gemini, Expo, dan Sentry memakai HTTPS. Pastikan nginx memaksa HTTPS (server tidak memakai `forceScheme`/HSTS) dan Reverb memakai `wss`. |
+| Is all of the user data collected by your app encrypted in transit? | **Yes** | B6 selesai: build produksi memakai `https://wecic.rizqis.com`. Server ke portal, Gemini, Expo, dan Sentry memakai HTTPS. Pastikan nginx memaksa HTTPS dan Soketi memakai `wss`. |
 | Account creation | **Username and password** (pilih opsi login dengan username dan sandi yang tampil di Console) [BELUM TERVERIFIKASI kata per kata] | Mahasiswa masuk dengan akun portal yang sudah ada, tetapi server membuat profil, token, arsip, dan notebook per mahasiswa. Jadi kebijakan Account deletion berlaku. |
 | Delete account URL | `https://wecic.rizqis.com/hapus-data` | Halaman publik tanpa login. Berisi langkah di aplikasi (Lainnya → Privasi → Hapus akun & data WeCIC → "Saya mengerti..." → Hapus permanen) dan di web (Lainnya → Hapus akun), data yang dihapus dan yang tidak, serta jalur email `developer@rizqis.com` dengan subjek "Hapus data WeCIC" untuk yang tidak bisa masuk (dibalas paling lambat 30 hari). |
 | Do you provide a way for users to request that their data is deleted? | **Yes** | B7 selesai: hapus akun dan semua data dari aplikasi, plus penghapusan sebagian (matikan sinkronisasi, hapus notebook, tarik persetujuan AI, batalkan Antrean). |
@@ -559,7 +559,7 @@ Blocker (status 2026-11-20)
 - [ ] B4 Izin `CAMERA` ada di manifest build EAS; pemindai QR jalan di Android
 - [ ] B5 / H3 `eas init`, `projectId`, proyek Firebase, service account FCM V1 di EAS; notifikasi uji terkirim
 - [x] B6 `EXPO_PUBLIC_API_URL=https://wecic.rizqis.com` di `eas.json`
-- [ ] B6 Reverb lewat `wss` dan nginx memaksa HTTPS
+- [ ] B6 Soketi lewat `wss` dan nginx memaksa HTTPS
 - [x] B7 "Hapus akun & data WeCIC" di aplikasi dan halaman `/hapus-data`
 - [ ] B8 12+ penguji uji tertutup selama 14 hari
 - [ ] B9 Status verifikasi pengembang terdaftar

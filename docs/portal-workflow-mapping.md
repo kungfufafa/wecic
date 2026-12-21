@@ -53,7 +53,7 @@ flowchart LR
 
 ## Endpoint Resmi Yang Sudah Dipetakan
 
-Sumber utama ada di `config/portal.php` bagian `endpoints` (`PortalEndpointRegistry`). `php artisan portal:endpoints` menampilkan katalognya (`--key=<nama>` untuk detail satu endpoint), dan `php artisan portal:capture-fixtures` menyimpan salinan halaman yang sudah disanitasi sebagai fixture tes di `tests/Fixtures/portal/real/`.
+Sumber utama ada di `src/config/portal.rs`. `cargo run -- portal:endpoints` menampilkan katalognya (`--key=<nama>` untuk detail satu endpoint), dan `cargo run -- portal:capture-fixtures` menyimpan salinan halaman yang sudah disanitasi di `tests/fixtures/portal/real/`.
 
 | Key internal | Method | URL resmi | Query default | Required params | Fungsi |
 | --- | --- | --- | --- | --- | --- |

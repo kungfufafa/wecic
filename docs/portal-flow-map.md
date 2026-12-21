@@ -6,7 +6,7 @@ Dokumen ini menjelaskan bagaimana backend mengambil data dan menjalankan aksi di
   - **Mahasiswa** `/portal/mahasiswa/`: profil, jadwal, keuangan, SKS, password
   - **SIPANDAI (LMS)** `/portal/sipandai/`: kelas, materi, absen, tugas, ujian
 - Keduanya memakai **satu cookie `PHPSESSID`** dari login mahasiswa.
-- Semua URL didaftarkan di [config/portal.php](../config/portal.php) (bagian `endpoints`) dan diakses lewat `PortalEndpointRegistry::url('<key>')`.
+- URL portal didaftarkan di [src/config/portal.rs](../src/config/portal.rs). Gunakan `cargo run -- portal:endpoints` untuk melihat katalog.
 
 Daftar isi:
 
@@ -35,8 +35,8 @@ flowchart LR
     Cache --> Scraper["Scraping Service<br/>(Guzzle + cookie)"]
     Act --> Scraper
     Scraper -->|"HTML + PHPSESSID"| Portal[("Portal CIC")]
-    Act -. broadcast .-> Reverb["Reverb (realtime)"]
-    Reverb -.-> App
+    Act -. broadcast .-> Socket["Soketi (realtime)"]
+    Socket -.-> App
 ```
 
 Prinsipnya:
@@ -263,7 +263,7 @@ sequenceDiagram
     J->>P: GET assignment_form (courses_id, id, pertemuan)
     J->>P: POST multipart ke action form (hidden + pertemuan + cmd=Upload + file)
     P-->>J: HTML hasil
-    J-->>A: progres via Reverb (PortalUploadProgressed)
+    J-->>A: progres via WebSocket (PortalUploadProgressed)
     Note over A,B: App juga bisa polling GET /api/operations/{operation_id}
     J->>B: tempel ke snapshot tugas pending
 ```

@@ -1,6 +1,0 @@
-target/
-.env
-.env.*
-.git
-.gitignore
-storage/

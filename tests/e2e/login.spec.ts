@@ -1,7 +1,7 @@
 import { expect, test, trackNavigations } from './support/fixtures';
 
 /**
- * The login page (resources/views/auth/login.blade.php) with POST
+ * The login page (resources/views/auth/login.html) with POST
  * /api/auth/login mocked: nothing is sent to the portal.
  */
 test.describe('login page', () => {

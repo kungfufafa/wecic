@@ -4,8 +4,8 @@ import { viewSource } from './support/views.mjs';
 
 /**
  * "Cek pemahamanku" on the notebook page, run as written in
- * resources/views/notebook/show/scripts/feedback.blade.php and
- * markdown.blade.php: "Jawab" on a study guide's practice questions, the
+ * resources/views/notebook/show/scripts/feedback.html and
+ * markdown.html: "Jawab" on a study guide's practice questions, the
  * sheet that posts the student's own answer to /feedback, and the result
  * (the verdict in words, points with citation buttons, "Jawab lagi"),
  * with everything the model or the student wrote set as text.

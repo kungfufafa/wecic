@@ -5,7 +5,7 @@ import { viewSource } from './support/views.mjs';
 /**
  * The student's own notes in Catatan and the AI context ticks kept on the
  * server, run as written in resources/views/notebook/show/scripts
- * (notes.blade.php, controls.blade.php and load.blade.php): the editor saves
+ * (notes.html, controls.html and load.html): the editor saves
  * with one PATCH when it loses focus and only when the text changed, a note
  * is made a source after its save, and the ticks come from and go to
  * `context_source_ids`.
@@ -192,8 +192,8 @@ describe('notebook own notes', () => {
         assert.equal(page.state.messages.length, 2);
         assert.ok(page.state.openNoteIds.has(70));
         assert.ok(source.includes('data-copy-to-note="${message.id}">Salin ke catatan</button>'));
-        assert.ok(source.includes('id="source-add-text">+ Tempel teks sebagai sumber</x-button>'));
-        assert.ok(source.includes('id="notebook-note-new">+ Catatan baru</x-button>'));
+        assert.match(source, /"id": "source-add-text"\}[^\n]+slot="\+ Tempel teks sebagai sumber"/);
+        assert.match(source, /"id": "notebook-note-new"\}[^\n]+slot="\+ Catatan baru"/);
     });
 });
 

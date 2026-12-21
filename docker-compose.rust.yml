@@ -2,30 +2,20 @@ x-rust-service: &rust-service
   image: ${RUST_IMAGE:-wecic-rust:local}
   user: ${RUST_RUN_USER:-wecic}
   env_file:
-    - path: ${RUST_ENV_FILE:-./rust/.env}
-      required: false
+    - path: ${RUST_ENV_FILE:-./.env}
   environment:
+    QUEUE_CONNECTION: redis
+    CACHE_STORE: redis
     REDIS_QUEUE: ${RUST_QUEUE_NAME:-rust-default}
-    PORTAL_SHARED_PRIVATE_ROOT: /app/storage/php-private
+    BROADCAST_CONNECTION: reverb
+    REVERB_HOST: websocket
+    REVERB_PORT: 6001
+    REVERB_SCHEME: http
+    PORTAL_REALTIME_PUBLIC_URL: ${PORTAL_REALTIME_PUBLIC_URL:-${APP_URL}}
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:
     - rust-storage:/app/storage/app
-    - type: bind
-      source: ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/portal-archive
-      target: /app/storage/php-private/portal-archive
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/notebook-uploads
-      target: /app/storage/php-private/notebook-uploads
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${PHP_PRIVATE_STORAGE_PATH:-./storage/app/private}/portal-outbox
-      target: /app/storage/php-private/portal-outbox
-      bind:
-        create_host_path: false
   restart: unless-stopped
   stop_grace_period: 35s
 
@@ -33,11 +23,11 @@ services:
   rust-web:
     <<: *rust-service
     build:
-      context: ./rust
+      context: .
       args:
         CARGO_FEATURES: ${CARGO_FEATURES:-}
         CARGO_NO_DEFAULT_FEATURES: ${CARGO_NO_DEFAULT_FEATURES:-false}
-    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+        VITE_REVERB_APP_KEY: ${REVERB_APP_KEY:?Set REVERB_APP_KEY in the Compose environment}
 
   rust-worker:
     <<: *rust-service
@@ -51,10 +41,17 @@ services:
     healthcheck:
       disable: true
 
-  strangler-proxy:
+  websocket:
+    image: quay.io/soketi/soketi:1.6-16-debian
+    environment:
+      SOKETI_DEFAULT_APP_ID: ${REVERB_APP_ID:?Set REVERB_APP_ID in the Compose environment}
+      SOKETI_DEFAULT_APP_KEY: ${REVERB_APP_KEY:?Set REVERB_APP_KEY in the Compose environment}
+      SOKETI_DEFAULT_APP_SECRET: ${REVERB_APP_SECRET:?Set REVERB_APP_SECRET in the Compose environment}
+      SOKETI_DEFAULT_APP_ENABLE_CLIENT_MESSAGES: "false"
+    restart: unless-stopped
+
+  proxy:
     image: nginx:1.27-alpine
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     ports:
       - "${PROXY_BIND_HOST:-127.0.0.1}:${PROXY_HTTP_PORT:-8090}:80"
     volumes:
@@ -62,6 +59,7 @@ services:
       - ./deploy/rust/nginx/conf.d:/etc/nginx/conf.d:ro
     depends_on:
       - rust-web
+      - websocket
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/proxy-health"]

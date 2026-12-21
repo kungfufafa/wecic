@@ -4,7 +4,7 @@ import { viewSource } from './support/views.mjs';
 
 /**
  * The quiz and flashcard practice in Catatan, run as written in
- * resources/views/notebook/show/scripts/notes.blade.php: progress lives in
+ * resources/views/notebook/show/scripts/notes.html: progress lives in
  * state.practice, so redrawing Catatan (renderNotes) keeps it; the score,
  * Ulangi, Tinjau yang salah and Buat latihan dari yang salah (with what is
  * left of today's AI budget) appear after the last answer; an answer and

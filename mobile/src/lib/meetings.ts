@@ -49,7 +49,7 @@ export function saysNoAssignment(text: string | null | undefined): boolean {
 
 /**
  * Where an assignment upload goes, as the web reads it
- * (meetings/show/scripts/parse.blade.php): the upload link's query, else,
+ * (meetings/show/scripts/parse.html): the upload link's query, else,
  * when the meeting has assignment content, the meeting's own course and id
  * with its meeting number. Null when there is nothing to upload to.
  */
