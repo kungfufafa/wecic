@@ -17,6 +17,8 @@ cargo run -- serve --host 127.0.0.1 --port 8000
 
 Buka alamat di `APP_URL`. Konfigurasi bawaan memakai SQLite dan Redis lokal. Untuk mencoba UI tanpa akun kampus, aktifkan `PORTAL_DEMO=true` di lingkungan `local`; mode demo memakai fixture yang sudah disanitasi. Untuk menjalankan pekerjaan latar belakang, gunakan `cargo run -- queue:work redis --queue=sessions,default,background` dan `cargo run -- schedule:work` di proses terpisah. Lihat [deployment](DEPLOYMENT.md) untuk WebSocket, konfigurasi produksi, dan cutover.
 
+Realtime tidak aktif secara bawaan. Untuk mengujinya, jalankan Soketi di `127.0.0.1:8080` dengan kredensial `REVERB_APP_*` yang sama, set `BROADCAST_CONNECTION=reverb`, isi `VITE_REVERB_APP_KEY` dengan `REVERB_APP_KEY`, lalu aktifkan baris `VITE_REVERB_HOST`, `VITE_REVERB_PORT`, dan `VITE_REVERB_SCHEME` di `.env`. Bangun ulang aset dengan `npm run build` dan mulai ulang server dan worker.
+
 ## Struktur
 
 - `src/` — server, API, antrean, scheduler, dan integrasi portal

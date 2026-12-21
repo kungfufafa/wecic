@@ -187,7 +187,10 @@ async fn protected_pages_redirect_guests_and_invalid_notebook_ids_are_not_routes
 
 #[laravel::test(app = demo_app)]
 async fn valid_campus_session_renders_password_and_all_notebook_templates(app: Application) {
-    app.get("/login").await.assert_see("/__demo/session");
+    app.get("/login")
+        .await
+        .assert_see("/__demo/session")
+        .assert_see("tests/fixtures/portal");
     let signed_in = sign_in(&app).await;
     app.get("/")
         .with_cookies_from(&signed_in)

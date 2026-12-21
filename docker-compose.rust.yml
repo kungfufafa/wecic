@@ -4,7 +4,10 @@ x-rust-service: &rust-service
   env_file:
     - path: ${RUST_ENV_FILE:-./.env}
   environment:
+    QUEUE_CONNECTION: redis
+    CACHE_STORE: redis
     REDIS_QUEUE: ${RUST_QUEUE_NAME:-rust-default}
+    BROADCAST_CONNECTION: reverb
     REVERB_HOST: websocket
     REVERB_PORT: 6001
     REVERB_SCHEME: http

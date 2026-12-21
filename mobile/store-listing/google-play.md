@@ -139,7 +139,7 @@ Opsional: isi kredensial yang sama di **Test and release > Pre-launch report > S
 
 | Pertanyaan | Jawaban | Alasan |
 |---|---|---|
-| Does your app contain ads? | **No, my app does not contain ads** | Tidak ada SDK iklan di `mobile/package.json` atau `composer.json`. |
+| Does your app contain ads? | **No, my app does not contain ads** | Tidak ada SDK iklan di `mobile/package.json` atau `Cargo.toml`. |
 
 ### 2.4 Content rating (kuesioner IARC)
 

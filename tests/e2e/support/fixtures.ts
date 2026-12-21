@@ -94,7 +94,7 @@ export class ApiMock {
 type Socket = { route: WebSocketRoute; channels: Set<string> };
 
 /**
- * A stand-in for Reverb speaking the Pusher protocol the app's Echo client
+ * A stand-in for Soketi speaking the Pusher protocol the app's Echo client
  * uses: it accepts every socket, confirms private channel subscriptions and
  * pushes events to whoever subscribed, as the server's broadcasts would.
  */
@@ -141,7 +141,7 @@ export class FakeReverb {
     }
 
     /**
-     * Push `event` to every socket subscribed to `channel`, the way Reverb
+     * Push `event` to every socket subscribed to `channel`, the way Soketi
      * delivers a broadcast; returns how many sockets got it.
      */
     broadcast(channel: string, event: string, payload: Record<string, unknown>): number {
@@ -154,7 +154,7 @@ export class FakeReverb {
 }
 
 /**
- * The fake signed-in campus session of routes/e2e.php, on the test's
+ * The fake signed-in campus session from /__e2e/session, on the test's
  * browser context (its request context shares the browser's cookies).
  */
 export class E2eSession {
@@ -231,7 +231,7 @@ export const test = base.extend<Fixtures>({
     }, { auto: true }],
 
     /**
-     * Every socket goes to the fake Reverb, never to a server; private
+     * Every socket goes to the in-process fake, never to Soketi; private
      * channels are signed without the server (/api/broadcasting/auth).
      */
     reverb: [async ({ context }, use) => {

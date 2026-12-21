@@ -40,3 +40,28 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:js
+
+  e2e:
+    name: Browser tests (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: cargo build --locked --bin wecic
+      - name: Playwright
+        run: npm run test:e2e
+      - name: Keep the traces of failed specs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: test-results/e2e
+          if-no-files-found: ignore
+          retention-days: 7
