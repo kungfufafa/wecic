@@ -13,6 +13,8 @@ pub mod notebook;
 pub mod notifications;
 pub mod portal;
 pub mod routes;
+#[path = "../database/seeders/mod.rs"]
+pub mod seeders;
 pub mod snapshots;
 pub mod testing;
 
