@@ -1,7 +1,4 @@
-use laravel::broadcast::Channels;
 use laravel::http::Request;
-use laravel::routing::Params;
-use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 use crate::http::middleware::PortalSession;
@@ -32,18 +29,4 @@ impl PortalSessionChannelAuthorizer {
             .map_or_else(|| session.id(), |actor| actor.auth_identifier().to_owned());
         bool::from(id.as_bytes().ct_eq(session_id.as_bytes()))
     }
-}
-
-#[derive(Deserialize)]
-struct Channel {
-    session_id: String,
-}
-
-pub fn register_portal_channels(channels: &mut Channels) {
-    channels.private(
-        "portal.session.{session_id}",
-        |Params(channel): Params<Channel>, request: Request| async move {
-            PortalSessionChannelAuthorizer::authorize(&request, &channel.session_id)
-        },
-    );
 }

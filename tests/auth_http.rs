@@ -2,7 +2,6 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::auth::broadcast::register_portal_channels;
 use app::auth::broadcast::{PortalBroadcastActor, PortalSessionChannelAuthorizer};
 use app::auth::sanctum::{
     AccessToken, MobileSession, MobileTokenStore, SanctumGuard, hash_sanctum_token,
@@ -13,6 +12,7 @@ use app::http::middleware::{
     PortalSessionStatus, ResolvePortalBroadcastUser, StartPortalSession, VerifyCsrfTokenMiddleware,
 };
 use app::http::rate_limit::{PortalRateLimiter, mark_failed_login};
+use app::routes::channels;
 use laravel::auth::RequestGuard;
 use laravel::http::{Json, Request, Response};
 use laravel::session::{Identity, MemoryStore, SessionStore, Write};
@@ -146,7 +146,7 @@ async fn login_attempt(request: Request) -> Response {
 }
 
 fn fixture(sessions: MemoryStore, guard: SanctumGuard<Tokens>) -> Application {
-    app::http::configure(app::testing::configure())
+    app::testing::configure()
         .with_envs([
             ("APP_DEBUG", "false"),
             ("BROADCAST_CONNECTION", "reverb"),
@@ -159,7 +159,7 @@ fn fixture(sessions: MemoryStore, guard: SanctumGuard<Tokens>) -> Application {
             ("CAMPUS_ACTION_RATE_LIMIT_DECAY", "61"),
         ])
         .with_routing(move |routing, _| {
-            routing.channels(register_portal_channels);
+            routing.channels(channels::routes);
             routing.web(|route| {
                 route.get("/portal-test/web", echo_session)
                     .middleware(EnsurePortalWebSession::new(Arc::new(PortalStatus)));

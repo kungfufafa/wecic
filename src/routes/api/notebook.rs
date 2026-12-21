@@ -5,7 +5,7 @@ use laravel::prelude::Router;
 
 use crate::auth::sanctum::{DatabaseMobileTokens, SanctumGuard};
 use crate::config::{portal::PortalConfig, services::SanctumConfig};
-use crate::http::controllers::notebook::{
+use crate::http::handlers::notebook::{
     assistant, auth::CampusStatus, consent, courses, messages, notebooks, review, settings, sources,
 };
 use crate::http::middleware::{

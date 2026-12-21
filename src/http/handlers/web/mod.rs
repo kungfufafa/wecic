@@ -9,8 +9,8 @@ use laravel::session::Session;
 use serde_json::{Value, json};
 
 use crate::config::portal::PortalConfig;
+use crate::http::handlers::portal::auth::Auth;
 use crate::http::middleware::PortalSessionStatus;
-use crate::http::portal::auth::Auth;
 use crate::portal::{PortalClient, PortalError, PortalSessionManager};
 
 struct Campus;

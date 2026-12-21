@@ -6,11 +6,11 @@ use crate::{
     auth::sanctum::{DatabaseMobileTokens, SanctumGuard},
     config::services::SanctumConfig,
     http::{
+        handlers::portal_data::{self, PortalData},
         middleware::{
             EnsurePortalOnline, MobileSessionCache, PortalSessionMiddleware, StartPortalSession,
             VerifyCsrfTokenMiddleware,
         },
-        portal_data::{self, PortalData},
         rate_limit::PortalRateLimiter,
     },
 };
