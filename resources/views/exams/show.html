@@ -550,6 +550,10 @@
                                     await app.trackOperation(operationId, 'Upload ujian');
                                 } else {
                                     app.showNotice(result?.message || 'Berkas ujian berhasil dikirim.', 'success');
+                                    app.clearCachedResponse('/api/exam');
+                                    app.clearCachedResponse('/api/action-items');
+                                    app.clearCachedResponse(`/api/exam/${examId}`);
+                                    await loadExamDetail();
                                 }
                             } catch (error) {
                                 // An upload of this exam is still running (another tab, a

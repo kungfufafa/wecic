@@ -6,7 +6,7 @@ import type { ApiEnvelope } from '@/api/types';
 import { useSession } from '@/auth/session-provider';
 import { useReachable } from '@/hooks/use-connectivity';
 import { isFresh, policyFor } from '@/lib/cache-policies';
-import { readCached, writeCached } from '@/lib/device-cache';
+import { onLocalInvalidation, readCached, writeCached } from '@/lib/device-cache';
 import { invalidatedPaths, pathIsInvalidated } from '@/lib/realtime';
 import { onRealtime } from '@/realtime/portal-realtime';
 
@@ -54,13 +54,31 @@ export function useApiResource<T extends ApiEnvelope>(path: string | null, optio
   });
   const latest = useRef(state);
   latest.current = state;
+  const staleOnFocus = useRef(false);
   const { timeoutMs } = options;
+
+  useEffect(() => {
+    staleOnFocus.current = false;
+
+    if (path === null) {
+      return;
+    }
+
+    return onLocalInvalidation((paths) => {
+      if (pathIsInvalidated(path, paths)) {
+        staleOnFocus.current = true;
+      }
+    });
+  }, [path]);
 
   const load = useCallback(
     async (mode: 'focus' | 'reload' | 'refresh') => {
       if (path === null) {
         return;
       }
+
+      const invalidated = staleOnFocus.current;
+      staleOnFocus.current = false;
 
       const policy = policyFor(path);
       let current = latest.current;
@@ -69,7 +87,7 @@ export function useApiResource<T extends ApiEnvelope>(path: string | null, optio
         current = { ...current, data: null, savedAt: null, fromDevice: false, dataPath: null };
       }
 
-      if (current.data === null && mode !== 'refresh') {
+      if (current.data === null && mode !== 'refresh' && !invalidated) {
         const kept = await readCached<T>(owner, path);
 
         if (kept !== null) {
@@ -79,7 +97,7 @@ export function useApiResource<T extends ApiEnvelope>(path: string | null, optio
       }
 
       // A copy (or this visit's answer) still fresh stands in for the server, as on the web.
-      if (mode === 'focus' && current.data !== null && current.savedAt !== null && policy !== null && isFresh(policy, current.savedAt)) {
+      if (mode === 'focus' && !invalidated && current.data !== null && current.savedAt !== null && policy !== null && isFresh(policy, current.savedAt)) {
         return;
       }
 

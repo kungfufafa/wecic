@@ -20,7 +20,7 @@ use crate::models::{PortalOfflineAccount, PortalOutboxItem};
 use crate::notifications::{NotificationPayload, Urgency};
 use crate::portal::{PortalClient, PortalError, PortalSessionManager};
 use crate::snapshots::{
-    AssignmentTargetLookup, OfflineAccess, PortalDatasetBuilder, SnapshotError,
+    AssignmentTargetLookup, OfflineAccess, PortalDatasetBuilder, SnapshotError, SnapshotStore,
 };
 
 struct OutboxPortal {
@@ -488,6 +488,19 @@ impl FlushPortalOutboxJob {
                     sent_count += 1;
                 } else if status == PortalOutboxItem::STATUS_EXPIRED {
                     expired_count += 1;
+                }
+                if matches!(
+                    status,
+                    PortalOutboxItem::STATUS_SENT | PortalOutboxItem::STATUS_UNVERIFIED
+                ) {
+                    let store = SnapshotStore::new(config.sync.snapshot_retention);
+                    let datasets: &[&str] = match item.action.as_str() {
+                        PortalOutboxItem::ACTION_EXAM_UPLOAD => &["exams"],
+                        _ => &["dashboard", "assignments", "class_detail", "meeting_detail"],
+                    };
+                    for dataset in datasets {
+                        let _ = store.mark_stale(owner_hash, dataset).await;
+                    }
                 }
                 notifications.push(item_notification(&item, status, reason));
             }

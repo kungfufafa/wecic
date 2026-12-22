@@ -62,15 +62,37 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
                 .map(|snapshot| result(snapshot, "offline", force_fresh))
                 .ok_or(SnapshotError::Offline);
         }
+        let stale_marker = self
+            .snapshots
+            .stale_marker(access.owner(), &key.dataset)
+            .await?;
+        let invalidated = match (&existing, stale_marker) {
+            (Some(snapshot), Some(at)) => snapshot.synced_at <= at,
+            _ => false,
+        };
+        let page_cache_stale = existing.is_none()
+            && stale_marker.is_some_and(|at| {
+                let max_ttl = self
+                    .config
+                    .cache
+                    .resources
+                    .values()
+                    .copied()
+                    .fold(self.config.cache.default_ttl, u64::max);
+                max_ttl > 0 && age(at) <= max_ttl
+            });
+        let crawl = super::builder::is_crawl(key);
         if let Some(snapshot) = &existing
-            && (!force_fresh || self.in_force_cooldown(snapshot))
+            && ((!force_fresh && (!invalidated || crawl))
+                || (force_fresh && !invalidated && self.in_force_cooldown(snapshot)))
         {
             return self
                 .cached_result(access, key, snapshot.clone(), force_fresh)
                 .await;
         }
+        let bypass_cache = force_fresh || invalidated || page_cache_stale;
         match self
-            .refresh(access, key, force_fresh, existing.is_none())
+            .refresh(access, key, bypass_cache, force_fresh, existing.is_none())
             .await
         {
             Ok(outcome) => Ok(outcome.read),
@@ -177,14 +199,15 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
     }
 
     pub async fn sync(&self, access: &DatasetAccess, key: &DatasetKey) -> Result<SyncOutcome> {
-        self.refresh(access, key, true, false).await
+        self.refresh(access, key, true, true, false).await
     }
 
     async fn refresh(
         &self,
         access: &DatasetAccess,
         key: &DatasetKey,
-        force: bool,
+        bypass_cache: bool,
+        requested_fresh: bool,
         only_if_missing: bool,
     ) -> Result<SyncOutcome> {
         if access.is_offline() {
@@ -216,7 +239,7 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
                 && snapshot.source != SnapshotSource::MycicArchive
             {
                 return Ok(SyncOutcome {
-                    read: result(snapshot.clone(), "synced", force),
+                    read: result(snapshot.clone(), "synced", requested_fresh),
                     changes: None,
                 });
             }
@@ -228,7 +251,7 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
                     owner,
                     key,
                     before.as_ref().map(|snapshot| &snapshot.data),
-                    force,
+                    bypass_cache,
                 )
                 .await;
             let mut data = match build {
@@ -262,10 +285,17 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
             } else {
                 "upstream"
             };
-            let observed = info["synced_at"]
+            let mut observed = info["synced_at"]
                 .as_str()
                 .and_then(|date| date.parse::<Timestamp>().ok())
                 .unwrap_or(started);
+            if let Some(marker) = self.snapshots.stale_marker(owner, &key.dataset).await?
+                && observed <= marker
+            {
+                observed = marker
+                    .checked_add(jiff::SignedDuration::from_nanos(1))
+                    .unwrap_or(observed);
+            }
             let recorded = if key.dataset == "meeting_detail"
                 && data["assignment_info"]["status"] == "unresolved"
             {
@@ -286,7 +316,7 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
             snapshot.integrity = integrity;
             self.snapshots.put(owner, key, &snapshot).await?;
             cache::forget(&build_failed_key(access, key)).await?;
-            let mut read = result(snapshot, "synced", force);
+            let mut read = result(snapshot, "synced", requested_fresh);
             read.meta["data_origin"] = json!(origin);
             let changes = if read.meta["integrity"].is_null()
                 && self
@@ -329,6 +359,117 @@ impl<B: DatasetBuilder> DatasetRepository<B> {
             self.snapshots.mark_stale(access.owner(), dataset).await?;
         }
         Ok(())
+    }
+
+    /// Optimistically patches the cached today-attendance crawl snapshot so
+    /// subsequent reads reflect a just-recorded attendance immediately while
+    /// leaving `synced_at` untouched so background reconciliation still runs.
+    pub async fn patch_attendance(
+        &self,
+        access: &DatasetAccess,
+        course_id: u64,
+        module_id: u64,
+        time: &str,
+        overwrite_time: bool,
+    ) -> Result<bool> {
+        let key = DatasetKey::new(
+            "dashboard",
+            json!({"section": "attendance"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let mut patched = false;
+        self.snapshots
+            .update(access.owner(), &key, |snapshot| {
+                let Some(classes) = snapshot.data["classes"].as_array_mut() else {
+                    return;
+                };
+                for item in classes.iter_mut() {
+                    let matches_course = json_u64(&item["courses_id"]) == Some(course_id)
+                        || json_u64(&item["attendance_payload"]["courseid"]) == Some(course_id)
+                        || json_u64(&item["assignment_payload"]["courses_id"]) == Some(course_id);
+                    let matches_meeting = json_u64(&item["meeting_id"]) == Some(module_id)
+                        || json_u64(&item["attendance_payload"]["modulesid"]) == Some(module_id);
+                    if !matches_course || !matches_meeting {
+                        continue;
+                    }
+                    if !item["attendance_info"].is_object() {
+                        item["attendance_info"] = json!({});
+                    }
+                    if let Some(info) = item["attendance_info"].as_object_mut() {
+                        info.insert("status".into(), json!("present"));
+                        let empty_time = info
+                            .get("time")
+                            .and_then(Value::as_str)
+                            .is_none_or(|value| value.trim().is_empty());
+                        if overwrite_time || empty_time {
+                            info.insert("time".into(), json!(time));
+                        }
+                    }
+                    if let Some(status) = item
+                        .get_mut("attendance_status")
+                        .and_then(Value::as_object_mut)
+                    {
+                        status.insert("already_marked".into(), json!(true));
+                        status.insert("status".into(), json!("present"));
+                        status.insert("label".into(), json!("Hadir"));
+                        let empty_time = status
+                            .get("time")
+                            .and_then(Value::as_str)
+                            .is_none_or(|value| value.trim().is_empty());
+                        if overwrite_time || empty_time {
+                            status.insert("time".into(), json!(time));
+                        }
+                    }
+                    patched = true;
+                }
+            })
+            .await?;
+        Ok(patched)
+    }
+
+    /// Optimistically removes a newly uploaded assignment from the cached
+    /// pending-assignments crawl snapshot while preserving `synced_at` so a
+    /// background refresh still reconciles with the campus portal.
+    pub async fn patch_assignment_uploaded(
+        &self,
+        access: &DatasetAccess,
+        course_id: u64,
+        discussion_id: u64,
+        meeting_number: u64,
+    ) -> Result<bool> {
+        let key = DatasetKey::unparameterized("assignments");
+        let mut patched = false;
+        self.snapshots
+            .update(access.owner(), &key, |snapshot| {
+                let Some(items) = snapshot.data["assignments"].as_array_mut() else {
+                    return;
+                };
+                let before = items.len();
+                items.retain(|item| {
+                    let item_course = json_u64(&item["courses_id"])
+                        .or_else(|| json_u64(&item["assignment_payload"]["courses_id"]))
+                        .or_else(|| {
+                            item["meeting_url"]
+                                .as_str()
+                                .and_then(|url| query_u64(url, "courses_id"))
+                        });
+                    if item_course != Some(course_id) {
+                        return true;
+                    }
+                    let same_discussion = json_u64(&item["meeting_id"]) == Some(discussion_id)
+                        || json_u64(&item["assignment_payload"]["id"]) == Some(discussion_id);
+                    let same_meeting_number = json_u64(&item["meeting_number"])
+                        == Some(meeting_number)
+                        || json_u64(&item["assignment_payload"]["pertemuan"])
+                            == Some(meeting_number);
+                    !(same_discussion || same_meeting_number)
+                });
+                patched = items.len() != before;
+            })
+            .await?;
+        Ok(patched)
     }
 
     async fn snapshot_or_archive(
@@ -451,4 +592,23 @@ fn queued_key(access: &DatasetAccess, key: &DatasetKey) -> String {
 
 fn build_failed_key(access: &DatasetAccess, key: &DatasetKey) -> String {
     format!("{}:build-failed", SnapshotStore::key(access.owner(), key))
+}
+
+fn json_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+fn query_u64(url: &str, name: &str) -> Option<u64> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key == name {
+            return value.trim().parse().ok();
+        }
+    }
+    None
 }

@@ -94,6 +94,10 @@
                                     await app.trackOperation(operationId, 'Upload tugas');
                                 } else {
                                     app.showNotice(result?.message || 'Tugas berhasil dikirim.', 'success');
+                                    app.clearCachedResponse('/api/assignment/pending');
+                                    app.clearCachedResponse('/api/dashboard');
+                                    app.clearCachedResponse('/api/action-items');
+                                    app.clearCachedResponse(endpoint);
                                     await loadMeeting();
                                 }
                             } catch (error) {
@@ -131,6 +135,9 @@
 
                                 app.showNotice(result?.message || 'Tugas berhasil dihapus.', 'success');
                                 app.clearCachedResponse('/api/assignment/pending');
+                                app.clearCachedResponse('/api/dashboard');
+                                app.clearCachedResponse('/api/action-items');
+                                app.clearCachedResponse(endpoint);
                                 await loadMeeting();
                             } catch (error) {
                                 app.showNotice(error.payload?.message || error.message, 'error');
