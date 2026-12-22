@@ -17,7 +17,7 @@ import { Spacing } from '@/constants/theme';
 import { NO_COPY_OFFLINE_MESSAGE } from '@/hooks/use-api-resource';
 import { setUnreadCount } from '@/hooks/use-unread-count';
 import { useTheme } from '@/hooks/use-theme';
-import { readCached, writeCached } from '@/lib/device-cache';
+import { invalidateCachedPaths, readCached, writeCached } from '@/lib/device-cache';
 import { formatDateTime } from '@/lib/format';
 import { routeForPortalUrl } from '@/push/notification-links';
 
@@ -141,6 +141,7 @@ export default function NotificationsScreen() {
       const response = await api.post<MarkReadResponse>('notifications/read', body);
       setUnreadCount(response.data.unread_count);
       setList((current) => ({ ...current, unreadCount: response.data.unread_count }));
+      invalidateCachedPaths(owner, [firstPage, 'notifications?']);
     } catch (error) {
       setList((current) => ({ ...current, error: messageOf(error) }));
     }

@@ -65,7 +65,7 @@ export function useApiResource<T extends ApiEnvelope>(path: string | null, optio
     }
 
     return onLocalInvalidation((paths) => {
-      if (pathIsInvalidated(path, paths)) {
+      if (paths.includes('*') || pathIsInvalidated(path, paths)) {
         staleOnFocus.current = true;
       }
     });
