@@ -4,6 +4,7 @@ import { Fragment, useState } from 'react';
 import { StyleSheet } from 'react-native';
 
 import type { ExamDetailResponse } from '@/api/types/actions';
+import { useSession } from '@/auth/session-provider';
 import { NumberedList } from '@/components/academic/bullet-list';
 import { FileUpload } from '@/components/actions/file-upload';
 import { EmptyState } from '@/components/empty-state';
@@ -19,12 +20,16 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { usePortalFile } from '@/hooks/use-portal-file';
+import { invalidateCachedPaths } from '@/lib/device-cache';
 import { fieldLabel, hrefOf, textOf } from '@/lib/exams';
 
 /** One exam: what the portal says about it, the answers sent, and the upload. */
 export default function ExamDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const exam = useApiResource<ExamDetailResponse>(`exam/${encodeURIComponent(String(id))}`);
+  const { state: session } = useSession();
+  const owner = session.status === 'signedIn' ? session.owner : null;
+  const examPath = `exam/${encodeURIComponent(String(id))}`;
+  const exam = useApiResource<ExamDetailResponse>(examPath);
   const file = usePortalFile();
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const detail = exam.data?.data.exam_detail;
@@ -171,7 +176,10 @@ export default function ExamDetailScreen() {
                     maxBytes={20 * 1024 * 1024}
                     hint="PDF, ZIP, atau RAR, maksimal 20 MB"
                     label="Kirim jawaban"
-                    onUploaded={exam.reload}
+                    onUploaded={() => {
+                      invalidateCachedPaths(owner, ['exam', 'action-items', examPath]);
+                      void exam.reload();
+                    }}
                   />
                 </>
               ) : (

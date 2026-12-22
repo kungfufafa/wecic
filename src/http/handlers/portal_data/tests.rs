@@ -1065,3 +1065,104 @@ async fn online_sipandai_writes_and_operation_polling_use_the_same_session(app: 
         .assert_status(202)
         .assert_json_path("data.class_id", "123");
 }
+
+#[laravel::test(app = demo_app)]
+async fn portal_writes_immediately_update_cached_crawl_reads(app: Application) {
+    use laravel::http::client::Attachment;
+
+    laravel::storage::fake("local").unwrap();
+    let portal = PortalData::new(app.config());
+    let (token, campus) = portal
+        .sessions
+        .create_sandbox_session(crate::demo::Mode::Demo, "write-through-demo".into())
+        .await
+        .unwrap();
+    let owner = portal.offline.owner_for_username(&campus.username);
+    let session = json!({"campus_session_token":token,"_token":"matching"});
+    let now = laravel::now().timestamp();
+
+    let attendance_key = DatasetKey::new(
+        "dashboard",
+        json!({"section": "attendance"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    portal
+        .repository
+        .snapshots
+        .put(
+            &owner,
+            &attendance_key,
+            &Snapshot::new(
+                json!({
+                    "date": "2026-12-22",
+                    "classes": [{
+                        "courses_id": "998",
+                        "meeting_id": "887",
+                        "attendance_info": {"status": "open", "time": null}
+                    }]
+                }),
+                now,
+                SnapshotSource::CampusPortal,
+            ),
+        )
+        .await
+        .unwrap();
+
+    app.post("/api/attendance")
+        .json(json!({"courseid":998,"modulesid":887,"pertemuan":6,"kode":"example"}))
+        .with_session(session.clone())
+        .header("x-csrf-token", "matching")
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", "marked");
+
+    app.get("/api/attendance/today")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.classes.0.attendance_info.status", "present");
+
+    portal
+        .repository
+        .snapshots
+        .put(
+            &owner,
+            &DatasetKey::unparameterized("assignments"),
+            &Snapshot::new(
+                json!({
+                    "assignments": [
+                        {"meeting_id": "887", "meeting_number": 6, "meeting_url": "/meeting/887?courses_id=998"},
+                        {"meeting_id": "555", "meeting_number": 6, "meeting_url": "/meeting/555?courses_id=101"}
+                    ]
+                }),
+                now,
+                SnapshotSource::CampusPortal,
+            ),
+        )
+        .await
+        .unwrap();
+
+    app.post("/api/v1/assignment")
+        .with_session(session.clone())
+        .header("x-csrf-token", "matching")
+        .form(json!({"courses_id":998,"id":887,"pertemuan":6}))
+        .attach(
+            "attachment",
+            Attachment::from_data("%PDF-1.4\n", "homework.pdf"),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", "uploaded");
+
+    let pending = app
+        .get("/api/assignment/pending")
+        .with_session(session)
+        .await
+        .assert_ok()
+        .json();
+    let rows = pending["data"]["assignments"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["meeting_id"], "555");
+}

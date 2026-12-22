@@ -614,3 +614,176 @@ async fn background_sync_uses_only_due_opted_in_accounts_and_records_partial_run
     );
     assert_eq!(recorded.last_online_login_at, due[0].last_online_login_at);
 }
+
+#[laravel::test(app = app)]
+async fn invalidated_non_crawl_read_refreshes_immediately_and_bypasses_cooldown(_app: Application) {
+    let mut cfg = config();
+    cfg.sync.force_cooldown = 30;
+    let builder = Builder::default();
+    let repo = DatasetRepository::new(cfg, &builder);
+    let access = access("student_invalidation_fast", false);
+    let key = DatasetKey::new(
+        "meeting_detail",
+        json!({"meeting_id": "887", "courses_id": "998"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+
+    let initial = repo.read(&access, &key, false).await.unwrap();
+    assert_eq!(initial.meta["status"], "synced");
+    assert_eq!(initial.meta["data_origin"], "server_cache");
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 1);
+
+    // Without invalidation, force_fresh within the 30s cooldown serves the snapshot.
+    let cooled = repo.read(&access, &key, true).await.unwrap();
+    assert_eq!(cooled.meta["data_origin"], "snapshot");
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 1);
+
+    // After a write invalidates the dataset, even a normal GET (force_fresh = false)
+    // immediately rebuilds with bypass_cache = true (upstream) while keeping
+    // meta.requested_fresh = false.
+    repo.invalidate(&access, &["meeting_detail"]).await.unwrap();
+    let refreshed = repo.read(&access, &key, false).await.unwrap();
+    assert_eq!(refreshed.meta["status"], "synced");
+    assert_eq!(refreshed.meta["data_origin"], "upstream");
+    assert_eq!(refreshed.meta["requested_fresh"], false);
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 2);
+
+    // The newly refreshed snapshot is now fresh again and served from snapshot cache.
+    let cached = repo.read(&access, &key, false).await.unwrap();
+    assert_eq!(cached.meta["status"], "synced");
+    assert_eq!(cached.meta["data_origin"], "snapshot");
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 2);
+}
+
+#[laravel::test(app = app)]
+async fn invalidated_crawl_read_returns_patched_snapshot_while_force_bypasses_cooldown(
+    _app: Application,
+) {
+    let mut cfg = config();
+    cfg.sync.force_cooldown = 30;
+    let builder = Builder::default();
+    let repo = DatasetRepository::new(cfg, &builder);
+    let access = access("student_invalidation_crawl", false);
+
+    let attendance_key = DatasetKey::new(
+        "dashboard",
+        json!({"section": "attendance"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let assignments_key = DatasetKey::unparameterized("assignments");
+    let now = laravel::now().timestamp();
+
+    repo.snapshots
+        .put(
+            access.owner(),
+            &attendance_key,
+            &Snapshot::new(
+                json!({
+                    "date": "2026-12-22",
+                    "classes": [{
+                        "courses_id": "998",
+                        "meeting_id": "887",
+                        "attendance_info": {"status": "open", "time": null},
+                        "attendance_status": {"already_marked": false, "status": "open", "label": "Belum absen", "time": null}
+                    }]
+                }),
+                now,
+                SnapshotSource::CampusPortal,
+            ),
+        )
+        .await
+        .unwrap();
+    repo.snapshots
+        .put(
+            access.owner(),
+            &assignments_key,
+            &Snapshot::new(
+                json!({
+                    "assignments": [
+                        {"meeting_id": "887", "meeting_number": 6, "meeting_url": "/meeting/887?courses_id=998"},
+                        {"meeting_id": "404", "meeting_number": 6, "meeting_url": "/meeting/404?courses_id=111"}
+                    ]
+                }),
+                now,
+                SnapshotSource::CampusPortal,
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        repo.patch_attendance(&access, 998, 887, "09:15", true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo.patch_assignment_uploaded(&access, 998, 887, 6)
+            .await
+            .unwrap()
+    );
+    repo.invalidate(&access, &["dashboard", "assignments"])
+        .await
+        .unwrap();
+
+    // Non-forced crawl read returns the write-through patched snapshot immediately (no crawl).
+    let attendance = repo.read(&access, &attendance_key, false).await.unwrap();
+    assert_eq!(attendance.meta["status"], "stale");
+    assert_eq!(
+        attendance.data.as_ref().unwrap()["classes"][0]["attendance_info"]["status"],
+        "present"
+    );
+    assert_eq!(
+        attendance.data.as_ref().unwrap()["classes"][0]["attendance_info"]["time"],
+        "09:15"
+    );
+    assert_eq!(
+        attendance.data.as_ref().unwrap()["classes"][0]["attendance_status"]["already_marked"],
+        true
+    );
+
+    let assignments = repo.read(&access, &assignments_key, false).await.unwrap();
+    assert_eq!(assignments.meta["status"], "stale");
+    assert_eq!(
+        assignments.data.as_ref().unwrap()["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        assignments.data.as_ref().unwrap()["assignments"][0]["meeting_id"],
+        "404"
+    );
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 0);
+
+    // Explicit force_fresh bypasses the 30s cooldown because the snapshot was invalidated.
+    let forced = repo.read(&access, &assignments_key, true).await.unwrap();
+    assert_eq!(forced.meta["status"], "synced");
+    assert_eq!(forced.meta["data_origin"], "upstream");
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 1);
+}
+
+#[laravel::test(app = app)]
+async fn invalidated_uncached_dataset_bypasses_page_cache_on_first_read(_app: Application) {
+    let builder = Builder::default();
+    let repo = DatasetRepository::new(config(), &builder);
+    let access = access("student_invalidation_uncached", false);
+    let key = DatasetKey::new(
+        "meeting_detail",
+        json!({"meeting_id": "900", "courses_id": "998"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+
+    repo.invalidate(&access, &["meeting_detail"]).await.unwrap();
+    let first = repo.read(&access, &key, false).await.unwrap();
+    assert_eq!(first.meta["status"], "synced");
+    assert_eq!(first.meta["data_origin"], "upstream");
+    assert_eq!(first.meta["requested_fresh"], false);
+    assert_eq!(builder.calls.load(Ordering::Relaxed), 1);
+}

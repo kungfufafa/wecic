@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { cacheFileName, cacheKeyPath, isRetained, ownerFolder, policyFor } from '@/lib/cache-policies';
+import { pathIsInvalidated } from '@/lib/realtime';
 
 /**
  * The device copies of API answers (rules in lib/cache-policies.ts), as
@@ -21,6 +22,7 @@ const FILES = 'mycic-files';
 const PREFERENCES = 'mycic-preferences';
 
 const available = Platform.OS !== 'web';
+const localInvalidationListeners = new Set<(paths: string[]) => void>();
 
 function rootDirectory(name: string): Directory {
   return new Directory(Paths.document, name);
@@ -82,6 +84,83 @@ export async function writeCached(owner: string | null | undefined, path: string
   } catch {
     // Disk full or unwritable: the screen keeps working from the network.
   }
+}
+
+/** Subscribes to paths invalidated by a local write action (attendance, upload, delete). */
+export function onLocalInvalidation(listener: (paths: string[]) => void): () => void {
+  localInvalidationListeners.add(listener);
+
+  return () => {
+    localInvalidationListeners.delete(listener);
+  };
+}
+
+/**
+ * Removes kept device copies matching `paths` (exact paths or prefixes ending
+ * in `/`) and notifies mounted screens so unfocused tabs re-read from the
+ * server on next focus instead of serving stale device cache.
+ */
+export function invalidateCachedPaths(owner: string | null | undefined, paths: string[]): void {
+  const normalized = paths.map((path) => path.replace(/^\/+/, '')).filter((path) => path !== '');
+
+  if (normalized.length === 0) {
+    return;
+  }
+
+  for (const listener of localInvalidationListeners) {
+    listener(normalized);
+  }
+
+  const directory = available ? ownerDirectory(ROOT, owner) : null;
+
+  if (directory === null || !directory.exists) {
+    return;
+  }
+
+  const prefixes: string[] = [];
+
+  for (const entry of normalized) {
+    if (entry.endsWith('/')) {
+      prefixes.push(entry);
+      continue;
+    }
+
+    try {
+      const file = new File(directory, cacheFileName(cacheKeyPath(entry)));
+
+      if (file.exists) {
+        file.delete();
+      }
+    } catch {
+      // Nothing to delete.
+    }
+  }
+
+  if (prefixes.length === 0) {
+    return;
+  }
+
+  void (async () => {
+    try {
+      for (const entry of directory.list()) {
+        if (!(entry instanceof File)) {
+          continue;
+        }
+
+        try {
+          const record = JSON.parse(await entry.text()) as { path?: unknown };
+
+          if (typeof record.path === 'string' && pathIsInvalidated(record.path, prefixes)) {
+            entry.delete();
+          }
+        } catch {
+          // Ignore unreadable or already-removed cache entries.
+        }
+      }
+    } catch {
+      // Directory unavailable; entries expire naturally.
+    }
+  })();
 }
 
 /** The folder where this student's opened portal files are kept for offline reading. */

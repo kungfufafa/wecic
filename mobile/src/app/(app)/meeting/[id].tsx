@@ -27,17 +27,20 @@ import {
   parseIndonesianDate,
   todayIso,
 } from '@/lib/attendance';
+import { invalidateCachedPaths } from '@/lib/device-cache';
 import type { Tone } from '@/lib/format';
 import { assignmentTarget, classRouteOf, meetingTitleParts, saysNoAssignment } from '@/lib/meetings';
 
 /** One meeting: its attendance, materials and assignment, as the web's meeting page. */
 export default function MeetingScreen() {
   const router = useRouter();
-  const { api } = useSession();
+  const { api, state: session } = useSession();
+  const owner = session.status === 'signedIn' ? session.owner : null;
   const { id, courses_id: coursesParam } = useLocalSearchParams<{ id: string; courses_id?: string }>();
   const meetingId = String(id);
   const coursesId = typeof coursesParam === 'string' && coursesParam !== '' ? coursesParam : null;
-  const meeting = useApiResource<MeetingResponse>(`meeting/${encodeURIComponent(meetingId)}${coursesId ? `?courses_id=${encodeURIComponent(coursesId)}` : ''}`);
+  const meetingPath = `meeting/${encodeURIComponent(meetingId)}${coursesId ? `?courses_id=${encodeURIComponent(coursesId)}` : ''}`;
+  const meeting = useApiResource<MeetingResponse>(meetingPath);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const detail = meeting.data?.class_detail;
@@ -69,6 +72,17 @@ export default function MeetingScreen() {
   const hint = attendanceHint(attendanceView);
   const takesCode = attendanceView !== 'recorded' && resolvedCoursesId !== null;
 
+  function invalidateMeetingRelated(kind: 'attendance' | 'assignment') {
+    invalidateCachedPaths(owner, [
+      'dashboard',
+      kind === 'attendance' ? 'attendance/today' : 'assignment/pending',
+      'action-items',
+      'class/',
+      meetingPath,
+    ]);
+    void meeting.reload();
+  }
+
   function confirmDelete() {
     const payload = assignment?.delete_payload;
 
@@ -92,7 +106,7 @@ export default function MeetingScreen() {
               pertemuan: Number(payload.pertemuan),
               ...(resolvedCoursesId ? { courses_id: Number(resolvedCoursesId) } : {}),
             });
-            meeting.reload();
+            invalidateMeetingRelated('assignment');
           } catch (error) {
             setDeleteError(error instanceof Error ? error.message : String(error));
           } finally {
@@ -159,7 +173,7 @@ export default function MeetingScreen() {
                   </ThemedText>
                 ) : null}
                 {takesCode && resolvedCoursesId ? (
-                  <AttendanceForm target={{ courseid: resolvedCoursesId, modulesid: meetingId }} onMarked={meeting.reload} />
+                  <AttendanceForm target={{ courseid: resolvedCoursesId, modulesid: meetingId }} onMarked={() => invalidateMeetingRelated('attendance')} />
                 ) : null}
               </Panel>
             ) : null}
@@ -223,7 +237,7 @@ export default function MeetingScreen() {
                       maxBytes={10 * 1024 * 1024}
                       hint="PDF, maksimal 10 MB"
                       label={uploaded ? 'Kirim ulang' : 'Kumpulkan'}
-                      onUploaded={meeting.reload}
+                      onUploaded={() => invalidateMeetingRelated('assignment')}
                     />
                   </View>
                 </>

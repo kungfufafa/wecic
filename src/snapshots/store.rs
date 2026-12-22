@@ -153,13 +153,17 @@ impl SnapshotStore {
         Ok(())
     }
 
+    pub async fn stale_marker(&self, owner: &str, dataset: &str) -> Result<Option<Timestamp>> {
+        Ok(cache::get(&Self::stale_key(owner, dataset)).await?)
+    }
+
     pub async fn is_invalidated(
         &self,
         owner: &str,
         dataset: &str,
         snapshot: &Snapshot,
     ) -> Result<bool> {
-        let marker: Option<Timestamp> = cache::get(&Self::stale_key(owner, dataset)).await?;
+        let marker = self.stale_marker(owner, dataset).await?;
         Ok(marker.is_some_and(|at| snapshot.synced_at <= at))
     }
 

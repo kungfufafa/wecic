@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { TodayAttendanceClass, TodayAttendanceResponse } from '@/api/types/actions';
+import { useSession } from '@/auth/session-provider';
 import { AttendanceForm } from '@/components/actions/attendance-form';
 import { Chip } from '@/components/chip';
 import { CourseTile } from '@/components/course-tile';
@@ -17,6 +18,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { todayClassTakesAttendanceCode } from '@/lib/attendance';
+import { invalidateCachedPaths } from '@/lib/device-cache';
 import type { Tone } from '@/lib/format';
 import { timeRange } from '@/lib/format';
 
@@ -65,6 +67,8 @@ export default function AttendanceScreen() {
  */
 function AttendanceClass({ todayClass }: { todayClass: TodayAttendanceClass }) {
   const router = useRouter();
+  const { state: session } = useSession();
+  const owner = session.status === 'signedIn' ? session.owner : null;
   const [recorded, setRecorded] = useState<TodayAttendanceClass['attendance_status'] | null>(null);
   const status = recorded ?? todayClass.attendance_status;
   const marked = status?.already_marked === true;
@@ -76,6 +80,11 @@ function AttendanceClass({ todayClass }: { todayClass: TodayAttendanceClass }) {
   const payload = todayClass.attendance_payload;
   const canSend = todayClassTakesAttendanceCode(status, payload);
   const courseId = payload?.courseid ?? todayClass.assignment_payload?.courses_id ?? null;
+
+  function handleMarked(next: TodayAttendanceClass['attendance_status']) {
+    setRecorded(next);
+    invalidateCachedPaths(owner, ['dashboard', 'attendance/today', 'action-items', 'class/', 'meeting/']);
+  }
 
   return (
     <Section
@@ -105,7 +114,7 @@ function AttendanceClass({ todayClass }: { todayClass: TodayAttendanceClass }) {
         {canSend && todayClass.attendance_target_reliable === false ? (
           <Notice tone="warning" message="Materi hari ini mungkin belum diunggah. Pastikan kodenya untuk kelas ini." />
         ) : null}
-        {canSend && payload ? <AttendanceForm target={payload} onMarked={setRecorded} /> : null}
+        {canSend && payload ? <AttendanceForm target={payload} onMarked={handleMarked} /> : null}
       </Panel>
     </Section>
   );

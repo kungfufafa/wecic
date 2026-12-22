@@ -147,11 +147,29 @@ pub(crate) async fn mark_attendance(mut request: Request) -> laravel::Result<Res
         let mut data = json!({"status":status,"course_id":target.course_id,"discussion_id":target.module_id,
             "meeting_number":target.meeting_number,"redirect_history":[],"sent_fields":sent_fields});
         if ok {
-            let _ = context.portal.repository.invalidate(
-                &context.access,
-                &["dashboard", "assignments", "class_detail", "meeting_detail"],
-            ).await;
             let time = (chrono::Utc::now() + chrono::TimeDelta::hours(7)).format("%H:%M").to_string();
+            let _ = context.portal.repository.patch_attendance(
+                &context.access,
+                target.course_id,
+                target.module_id,
+                &time,
+                outcome == AttendanceOutcome::Marked,
+            ).await;
+            let datasets = ["dashboard", "assignments", "class_detail", "meeting_detail"];
+            let _ = context.portal.repository.invalidate(&context.access, &datasets).await;
+            let _ = context
+                .queue_dataset_refresh("dashboard", json!({"section": "attendance"}))
+                .await;
+            context
+                .announce_invalidation(
+                    &datasets,
+                    &[format!(
+                        "/api/meeting/{}?courses_id={}",
+                        target.module_id, target.course_id
+                    )],
+                    &[],
+                )
+                .await;
             data["attendance"] = json!({"already_marked":true,"status":"present","label":"Hadir","time":time});
         }
         Ok(action_response(ok, message, data, if ok {200} else {422}, Value::Null))

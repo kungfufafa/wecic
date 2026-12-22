@@ -295,11 +295,45 @@ async fn upload(
         }
     };
     if ok || status == "unknown" {
+        if ok && let UploadTarget::Assignment(target) = target {
+            let _ = context
+                .portal
+                .repository
+                .patch_assignment_uploaded(
+                    &context.access,
+                    target.course_id,
+                    target.discussion_id,
+                    target.meeting_number,
+                )
+                .await;
+        }
         let _ = context
             .portal
             .repository
             .invalidate(&context.access, datasets)
             .await;
+        match target {
+            UploadTarget::Assignment(target) => {
+                let _ = context
+                    .queue_dataset_refresh("assignments", Value::Null)
+                    .await;
+                context
+                    .announce_invalidation(
+                        datasets,
+                        &[format!(
+                            "/api/meeting/{}?courses_id={}",
+                            target.discussion_id, target.course_id
+                        )],
+                        &[],
+                    )
+                    .await;
+            }
+            UploadTarget::Exam(id) => {
+                context
+                    .announce_invalidation(datasets, &[format!("/api/exam/{id}")], &[])
+                    .await;
+            }
+        }
     }
     Ok(action_response(
         ok,
@@ -365,7 +399,14 @@ pub(crate) async fn assignment_delete(mut request: Request) -> laravel::Result<R
             ("unknown","Portal tidak memberikan konfirmasi bahwa tugas sudah dihapus.")
         };
         if matches!(status, "deleted" | "unknown") {
-            let _ = context.portal.repository.invalidate(&context.access, &["dashboard","assignments","class_detail","meeting_detail"]).await;
+            let datasets = ["dashboard", "assignments", "class_detail", "meeting_detail"];
+            let _ = context.portal.repository.invalidate(&context.access, &datasets).await;
+            let _ = context.queue_dataset_refresh("assignments", Value::Null).await;
+            let extra_cache_keys = form
+                .courses_id
+                .map(|course_id| vec![format!("/api/meeting/{}?courses_id={course_id}", form.idx)])
+                .unwrap_or_default();
+            context.announce_invalidation(&datasets, &extra_cache_keys, &[]).await;
         }
         let ok = status == "deleted";
         Ok(action_response(ok, message, json!({

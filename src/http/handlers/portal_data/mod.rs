@@ -128,16 +128,22 @@ struct Context {
     access: DatasetAccess,
     fresh: bool,
     token: String,
+    session_id: Option<String>,
 }
 
 type Outcome = Result<Response, SnapshotError>;
 
 impl Context {
     async fn read(&self, dataset: &str, params: Value) -> Result<DatasetRead, SnapshotError> {
-        self.portal
+        let read = self
+            .portal
             .repository
-            .read(&self.access, &key(dataset, params), self.fresh)
-            .await
+            .read(&self.access, &key(dataset, params.clone()), self.fresh)
+            .await?;
+        if !self.access.is_offline() && read.meta["status"] == "stale" {
+            let _ = self.queue_dataset_refresh(dataset, params).await;
+        }
+        Ok(read)
     }
 
     async fn peek(&self, dataset: &str, params: Value) -> Result<DatasetRead, SnapshotError> {
@@ -149,7 +155,18 @@ impl Context {
 
     async fn secondary(&self, dataset: &str, params: Value) -> Result<DatasetRead, SnapshotError> {
         let read = self.peek(dataset, params.clone()).await?;
+        self.queue_dataset_refresh(dataset, params).await?;
+        Ok(read)
+    }
+
+    async fn queue_dataset_refresh(
+        &self,
+        dataset: &str,
+        params: Value,
+    ) -> Result<bool, SnapshotError> {
         let portal = self.portal.clone();
+        let session_id = self.session_id.clone();
+        let dataset_name = dataset.to_owned();
         self.portal
             .repository
             .queue_refresh(
@@ -157,14 +174,77 @@ impl Context {
                 &key(dataset, params),
                 move |request| async move {
                     laravel::task::spawn(async move {
-                        let _ = portal.repository.run_refresh(request).await;
+                        if portal.repository.run_refresh(request).await.is_ok()
+                            && let Some(session_id) = session_id
+                        {
+                            broadcast_invalidation(&session_id, &[dataset_name.as_str()], &[], &[])
+                                .await;
+                        }
                     });
                     Ok(())
                 },
             )
-            .await?;
-        Ok(read)
+            .await
     }
+
+    async fn announce_invalidation(
+        &self,
+        datasets: &[&str],
+        extra_cache_keys: &[String],
+        extra_sync_keys: &[&str],
+    ) {
+        let Some(session_id) = self.session_id.as_deref() else {
+            return;
+        };
+        broadcast_invalidation(session_id, datasets, extra_cache_keys, extra_sync_keys).await;
+    }
+}
+
+async fn broadcast_invalidation(
+    session_id: &str,
+    datasets: &[&str],
+    extra_cache_keys: &[String],
+    extra_sync_keys: &[&str],
+) {
+    let config = laravel::config();
+    let portal = config.section::<PortalConfig>();
+    let mut cache_keys = Vec::new();
+    let mut sync_keys = Vec::new();
+    for dataset in datasets {
+        if let Some(entry) = portal.datasets.get(*dataset) {
+            for key in &entry.cache_keys {
+                if !cache_keys.contains(key) {
+                    cache_keys.push(key.clone());
+                }
+            }
+            for key in &entry.sync_keys {
+                if !sync_keys.contains(key) {
+                    sync_keys.push(key.clone());
+                }
+            }
+        }
+    }
+    for key in extra_cache_keys {
+        if !key.is_empty() && !cache_keys.contains(key) {
+            cache_keys.push(key.clone());
+        }
+    }
+    for key in extra_sync_keys {
+        if !key.is_empty() && !sync_keys.iter().any(|existing| existing == key) {
+            sync_keys.push((*key).to_owned());
+        }
+    }
+    if cache_keys.is_empty() && sync_keys.is_empty() {
+        return;
+    }
+    let payload = json!({
+        "occurred_at": laravel::now().timestamp().strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string(),
+        "cache_keys": cache_keys,
+        "sync_keys": sync_keys,
+    });
+    let _ = laravel::broadcast::private(format!("portal.session.{session_id}"))
+        .send_now("portal.data.invalidated", payload)
+        .await;
 }
 
 fn key(dataset: &str, params: Value) -> DatasetKey {
@@ -190,6 +270,7 @@ async fn handle(
             false,
         );
     };
+    let session_id = Some(session.id());
     let portal = request
         .extension::<Arc<PortalData>>()
         .expect("portal data routes are configured")
@@ -210,6 +291,7 @@ async fn handle(
                 access,
                 fresh,
                 token,
+                session_id,
             })
             .await
         }
