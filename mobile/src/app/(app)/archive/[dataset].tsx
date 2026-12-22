@@ -16,11 +16,13 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { archiveStatusLook } from '@/lib/admin';
+import { archiveDatasetInvalidationPaths, invalidateCachedPaths, invalidateOwnerCache } from '@/lib/device-cache';
 import { formatDateTime } from '@/lib/format';
 
 export default function ArchiveDatasetScreen() {
   const { dataset } = useLocalSearchParams<{ dataset: string }>();
-  const { api } = useSession();
+  const { api, state: session } = useSession();
+  const owner = session.status === 'signedIn' ? session.owner : null;
   const [paramsHash, setParamsHash] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -38,6 +40,14 @@ export default function ArchiveDatasetScreen() {
 
     try {
       const response = await api.post(`archive/versions/${version.id}/${decision}`);
+      const affected = typeof dataset === 'string' ? archiveDatasetInvalidationPaths(dataset) : null;
+
+      if (affected !== null) {
+        invalidateCachedPaths(owner, affected);
+      } else {
+        invalidateOwnerCache(owner);
+      }
+
       setMessage({ tone: 'success', text: response.message });
       await resource.reload();
     } catch (error) {

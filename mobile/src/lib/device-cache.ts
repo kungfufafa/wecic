@@ -95,10 +95,42 @@ export function onLocalInvalidation(listener: (paths: string[]) => void): () => 
   };
 }
 
+const ARCHIVE_DATASET_PATHS: { [dataset: string]: readonly string[] } = {
+  dashboard: ['dashboard', 'attendance/today', 'action-items'],
+  assignments: ['assignment/pending', 'action-items', 'dashboard'],
+  classes: ['class', 'dashboard'],
+  lms_classes: ['class', 'dashboard'],
+  schedule: ['class', 'dashboard'],
+  class_detail: ['class/', 'dashboard'],
+  meeting_detail: ['meeting/', 'assignment/pending', 'dashboard', 'action-items'],
+  profile: ['profile', 'dashboard'],
+  payments: ['finance/payments', 'finance/summary', 'dashboard', 'action-items', 'thesis/readiness'],
+  exams: ['exam', 'exam/', 'action-items'],
+  grades: ['academic/grades', 'academic/transcript', 'dashboard', 'thesis/readiness'],
+  krs: ['academic/krs', 'dashboard', 'thesis/readiness'],
+  krs_detail: ['academic/krs/'],
+  advising: ['academic/advising'],
+  skkm: ['skkm', 'dashboard', 'thesis/readiness'],
+  thesis: ['thesis', 'thesis/readiness'],
+  library: ['library'],
+  thesis_repository: ['library/theses', 'library'],
+  announcements: ['announcement', 'announcement?', 'announcement/', 'action-items'],
+  announcement_page: ['announcement', 'announcement?', 'announcement/', 'action-items'],
+  portal_context: ['portal/context', 'dashboard'],
+};
+
+/** The cached mobile API paths affected when an archived dataset version is accepted or rejected. */
+export function archiveDatasetInvalidationPaths(dataset: string): string[] | null {
+  const paths = ARCHIVE_DATASET_PATHS[dataset];
+
+  return paths ? [...paths] : null;
+}
+
 /**
- * Removes kept device copies matching `paths` (exact paths or prefixes ending
- * in `/`) and notifies mounted screens so unfocused tabs re-read from the
- * server on next focus instead of serving stale device cache.
+ * Removes kept device copies matching `paths` (exact paths, path prefixes
+ * ending in `/`, or query prefixes ending in `?`) and notifies mounted screens
+ * so unfocused tabs re-read from the server on next focus instead of serving
+ * stale device cache.
  */
 export function invalidateCachedPaths(owner: string | null | undefined, paths: string[]): void {
   const normalized = paths.map((path) => path.replace(/^\/+/, '')).filter((path) => path !== '');
@@ -117,11 +149,17 @@ export function invalidateCachedPaths(owner: string | null | undefined, paths: s
     return;
   }
 
-  const prefixes: string[] = [];
+  const pathPrefixes: string[] = [];
+  const queryPrefixes: string[] = [];
 
   for (const entry of normalized) {
     if (entry.endsWith('/')) {
-      prefixes.push(entry);
+      pathPrefixes.push(entry);
+      continue;
+    }
+
+    if (entry.endsWith('?')) {
+      queryPrefixes.push(entry);
       continue;
     }
 
@@ -136,7 +174,7 @@ export function invalidateCachedPaths(owner: string | null | undefined, paths: s
     }
   }
 
-  if (prefixes.length === 0) {
+  if (pathPrefixes.length === 0 && queryPrefixes.length === 0) {
     return;
   }
 
@@ -149,8 +187,13 @@ export function invalidateCachedPaths(owner: string | null | undefined, paths: s
 
         try {
           const record = JSON.parse(await entry.text()) as { path?: unknown };
+          const cachedPath = record.path;
 
-          if (typeof record.path === 'string' && pathIsInvalidated(record.path, prefixes)) {
+          if (
+            typeof cachedPath === 'string' &&
+            ((pathPrefixes.length > 0 && pathIsInvalidated(cachedPath, pathPrefixes)) ||
+              queryPrefixes.some((prefix) => cachedPath === prefix.slice(0, -1) || cachedPath.startsWith(prefix)))
+          ) {
             entry.delete();
           }
         } catch {
@@ -161,6 +204,25 @@ export function invalidateCachedPaths(owner: string | null | undefined, paths: s
       // Directory unavailable; entries expire naturally.
     }
   })();
+}
+
+/** Clears every kept API response for this student and marks all mounted screens stale on next focus. */
+export function invalidateOwnerCache(owner: string | null | undefined): void {
+  for (const listener of localInvalidationListeners) {
+    listener(['*']);
+  }
+
+  const directory = available ? ownerDirectory(ROOT, owner) : null;
+
+  if (directory === null || !directory.exists) {
+    return;
+  }
+
+  try {
+    directory.delete();
+  } catch {
+    // Nothing left to delete.
+  }
 }
 
 /** The folder where this student's opened portal files are kept for offline reading. */

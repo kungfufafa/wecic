@@ -6,6 +6,7 @@ import { Platform } from 'react-native';
 import type { MarkReadResponse } from '@/api/types';
 import { useSession } from '@/auth/session-provider';
 import { setUnreadCount } from '@/hooks/use-unread-count';
+import { invalidateCachedPaths } from '@/lib/device-cache';
 import { routeForNotificationUrl } from '@/push/notification-links';
 
 /**
@@ -15,7 +16,8 @@ import { routeForNotificationUrl } from '@/push/notification-links';
  */
 export function useNotificationTaps(): void {
   const router = useRouter();
-  const { api } = useSession();
+  const { api, state: session } = useSession();
+  const owner = session.status === 'signedIn' ? session.owner : null;
 
   useEffect(() => {
     if (Platform.OS === 'web') {
@@ -33,7 +35,10 @@ export function useNotificationTaps(): void {
       if (typeof data.notification_id === 'number') {
         void api
           .post<MarkReadResponse>('notifications/read', { ids: [data.notification_id] })
-          .then((result) => setUnreadCount(result.data.unread_count))
+          .then((result) => {
+            setUnreadCount(result.data.unread_count);
+            invalidateCachedPaths(owner, ['notifications?']);
+          })
           .catch(() => {});
       }
     }
@@ -51,5 +56,5 @@ export function useNotificationTaps(): void {
     });
 
     return () => subscription.remove();
-  }, [api, router]);
+  }, [api, owner, router]);
 }
